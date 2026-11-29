@@ -81,6 +81,57 @@ def test_command_accepts_an_argument_literally_called_name():
         server.close()
 
 
+def test_command_accepts_keyword_and_non_identifier_argument_names():
+    # qemu_qmp forwards an arbitrary caller-supplied dict as
+    # **(arguments or {}); a key that collides with a Python keyword (e.g.
+    # "class", a real argument of QMP's device_add) or isn't a valid
+    # identifier at all (e.g. "command-line", the snapshot tools' own
+    # human-monitor-command argument, already covered by
+    # test_qemu_qmp_passes_arguments_through_as_kwargs in test_vm.py) both
+    # still reach **kwargs unpacking fine - unlike a literal keyword
+    # argument in source code, ** unpacking isn't identifier-constrained.
+    # An earlier backlog note raised this as "worth double-checking" and a
+    # later audit confirmed it with a throwaway script, but nothing before
+    # this test locked that finding in as a real regression test.
+    received: dict[str, Any] = {}
+    server, port = _recording_qmp_server(received)
+    try:
+        client = QMPClient(port)
+        client.command("device_add", **{"class": "virtio-net-pci", "command-line": "x"})
+    finally:
+        client.close()
+        server.close()
+    assert received == {"class": "virtio-net-pci", "command-line": "x"}
+
+
+def _recording_qmp_server(received):
+    """A QMP server that completes the handshake, then records the next
+    command's full "arguments" dict into the given dict before replying.
+    """
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    port = server.getsockname()[1]
+    server.listen(1)
+
+    def run():
+        conn, _ = server.accept()
+        conn.sendall(b'{"QMP": {"version": {}}}\n')
+        buf = b""
+        while b"\n" not in buf:
+            buf += conn.recv(65536)
+        _, buf = buf.split(b"\n", 1)  # qmp_capabilities
+        conn.sendall(b'{"return": {}}\n')
+        while b"\n" not in buf:
+            buf += conn.recv(65536)
+        line, _buf = buf.split(b"\n", 1)
+        received.update(json.loads(line).get("arguments", {}))
+        conn.sendall(b'{"return": {}}\n')
+        conn.close()
+
+    threading.Thread(target=run, daemon=True).start()
+    return server, port
+
+
 def test_command_wraps_a_send_error_in_qmp_error():
     client = QMPClient.__new__(QMPClient)
     client.sock = _RaisingSocket()
