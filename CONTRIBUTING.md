@@ -16,7 +16,7 @@ CI doesn't, or vice versa.
 ## Checks
 
 Run these before opening a PR — they're exactly what CI runs on every push,
-across a 3-OS / 4-Python-version matrix (`ubuntu-latest` on 3.10-3.13,
+across a 3-OS / 5-Python-version matrix (`ubuntu-latest` on 3.10-3.14,
 `windows-latest`/`macos-latest` on 3.12):
 
 ```bash

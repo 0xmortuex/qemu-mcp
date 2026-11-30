@@ -111,6 +111,10 @@ was tested, what still needs a real QEMU boot) behind each entry.
 - Bumped CI/`CONTRIBUTING.md`'s pinned `ruff`/`mypy` versions from
   `0.16.0`/`2.3.0` to `0.17.6`/`2.4.1` after verifying both pass cleanly
   against this project's `src`/`tests` with zero new findings.
+- Added Python 3.14 to CI's ubuntu-only extra-version lane and the
+  `pyproject.toml` classifiers, after verifying ruff, `mypy --strict`, and
+  the full non-QEMU test suite all pass unchanged against a real CPython
+  3.14.6 install.
 
 ### Fixed
 - `qemu_type` translated characters while sending, so an untypeable character left a
