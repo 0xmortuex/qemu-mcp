@@ -101,6 +101,7 @@ print(server.qemu_list())
 if not DISK:
     CREATED_DISK = os.path.join(tempfile.mkdtemp(prefix="qemu-mcp-smoke-"), "smoke.qcow2")
     print(server.qemu_disk_create(path=CREATED_DISK, size="64M"))
+    print(server.qemu_disk_resize(path=CREATED_DISK, size="+16M"))
     DISK = CREATED_DISK
 
 print(server.qemu_boot(name="smoke-snap", disk=DISK, arch=ARCH, memory_mb=256))

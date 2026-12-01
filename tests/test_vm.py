@@ -288,6 +288,79 @@ def test_disk_create_wraps_a_qemu_img_failure(tmp_path, monkeypatch):
     assert not disk.exists()
 
 
+def test_disk_resize_rejects_missing_path(tmp_path):
+    with pytest.raises(FileNotFoundError, match="path not found"):
+        vm.disk_resize(str(tmp_path / "does-not-exist.qcow2"), "20G")
+
+
+@pytest.mark.parametrize("bad_size", ["", "ten gigs", "5X", "1.2.3G", "+", "-"])
+def test_disk_resize_rejects_invalid_size(tmp_path, bad_size):
+    existing = tmp_path / "disk.qcow2"
+    existing.write_bytes(b"not a real disk")
+
+    with pytest.raises(ValueError, match="size"):
+        vm.disk_resize(str(existing), bad_size)
+
+
+@pytest.mark.parametrize("zero_size", ["0", "0.0", "0G", "+0", "-0G"])
+def test_disk_resize_rejects_zero_size(tmp_path, zero_size):
+    existing = tmp_path / "disk.qcow2"
+    existing.write_bytes(b"not a real disk")
+
+    with pytest.raises(ValueError, match="greater than 0"):
+        vm.disk_resize(str(existing), zero_size)
+
+
+@pytest.mark.parametrize("good_size", ["20G", "512M", "+5G", "-1G", "+2.5t", "10g"])
+def test_disk_resize_accepts_well_formed_sizes(tmp_path, monkeypatch, good_size):
+    # Size validation happens before find_qemu_img() is ever called - an
+    # empty PATH proves these sizes get past the regex, not that a real
+    # resize happened.
+    existing = tmp_path / "disk.qcow2"
+    existing.write_bytes(b"not a real disk")
+    monkeypatch.setenv("PATH", "")
+
+    with pytest.raises(FileNotFoundError, match="qemu-img"):
+        vm.disk_resize(str(existing), good_size)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fake binary is a POSIX shell script")
+def test_disk_resize_runs_qemu_img_and_returns_its_output(tmp_path, monkeypatch):
+    _make_fake_qemu_img_script(tmp_path, 'echo "args: $*"')
+    monkeypatch.setenv("PATH", str(tmp_path))
+    disk = tmp_path / "existing.qcow2"
+    disk.write_bytes(b"not a real disk")
+
+    out = vm.disk_resize(str(disk), "20G")
+
+    assert out == f"args: resize {disk} 20G"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fake binary is a POSIX shell script")
+def test_disk_resize_shrink_passes_the_shrink_flag(tmp_path, monkeypatch):
+    _make_fake_qemu_img_script(tmp_path, 'echo "args: $*"')
+    monkeypatch.setenv("PATH", str(tmp_path))
+    disk = tmp_path / "existing.qcow2"
+    disk.write_bytes(b"not a real disk")
+
+    out = vm.disk_resize(str(disk), "-1G", shrink=True)
+
+    assert out == f"args: resize --shrink {disk} -1G"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fake binary is a POSIX shell script")
+def test_disk_resize_wraps_a_qemu_img_failure(tmp_path, monkeypatch):
+    _make_fake_qemu_img_script(
+        tmp_path, 'echo "qemu-img: error: use the --shrink option" >&2; exit 1'
+    )
+    monkeypatch.setenv("PATH", str(tmp_path))
+    disk = tmp_path / "existing.qcow2"
+    disk.write_bytes(b"not a real disk")
+
+    with pytest.raises(RuntimeError, match="shrink"):
+        vm.disk_resize(str(disk), "-1G")
+
+
 @pytest.mark.parametrize("name", ["", "foo/bar", "foo\\bar", ".", ".."])
 def test_boot_rejects_invalid_names(name):
     try:

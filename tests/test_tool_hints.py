@@ -24,6 +24,7 @@ HINTS = {
     "qemu_machines":        (True,     False,      True,      False),
     "qemu_cpu_models":      (True,     False,      True,      False),
     "qemu_disk_create":     (False,    False,      False,     False),
+    "qemu_disk_resize":     (False,    True,       False,     False),
     "qemu_screenshot":      (True,     False,      True,      False),
     "qemu_type":            (False,    True,       False,     False),
     "qemu_key":             (False,    True,       False,     False),

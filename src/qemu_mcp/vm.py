@@ -492,6 +492,59 @@ def disk_create(path: str, size: str, format: str = "qcow2") -> str:
     return (result.stdout or "").strip()
 
 
+# Same grammar as _DISK_SIZE_RE, plus an optional leading +/- for qemu-img
+# resize's own relative-size syntax ("+5G" grows by 5G, "-1G" shrinks by 1G;
+# a bare "20G" sets the new absolute size instead).
+_DISK_RESIZE_SIZE_RE = re.compile(
+    r"^(?P<sign>[+-])?(?P<value>[0-9]+(?:\.[0-9]+)?)[kKmMgGtTpPeE]?$"
+)
+
+
+def disk_resize(path: str, size: str, shrink: bool = False) -> str:
+    """Resize an existing disk image via `qemu-img resize [--shrink] <path> <size>`.
+
+    qemu_disk_create's image is a fixed size from the moment it's created,
+    with no way back into this project to grow it later short of the raw
+    `qemu-img` shell command this MCP server exists to avoid needing. size
+    is qemu-img's own resize grammar: an absolute size (same grammar as
+    qemu_disk_create's size, e.g. "20G") to set the new total size, or a
+    signed relative size (e.g. "+5G" to grow, "-1G" to shrink) to adjust the
+    current one. Validates path exists and size is well-formed and nonzero
+    before running qemu-img. shrink must be True to actually shrink a disk
+    below its current size - qemu-img itself refuses otherwise, since
+    shrinking can discard data stored past the new end of the image; this
+    just forwards that same --shrink flag rather than re-implementing the
+    safety check.
+    """
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"path not found: {path}")
+    size_match = _DISK_RESIZE_SIZE_RE.match(size)
+    if not size_match:
+        raise ValueError(
+            f"invalid size {size!r}: expected a number optionally suffixed with "
+            "a (case-insensitive) k/m/g/t/p/e unit, and optionally signed "
+            "('+'/'-' for a relative resize), e.g. '20G', '+5G', or '-1G'"
+        )
+    if float(size_match.group("value")) <= 0:
+        raise ValueError(f"invalid size {size!r}: must be greater than 0")
+    qemu_img = find_qemu_img()
+    args = [qemu_img, "resize"]
+    if shrink:
+        args.append("--shrink")
+    args += [path, size]
+    try:
+        result = subprocess.run(
+            args, capture_output=True, text=True, timeout=30, check=False,
+        )
+    except subprocess.SubprocessError as e:
+        raise RuntimeError(f"running '{qemu_img} resize' failed: {e}") from e
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"'{' '.join(args)}' failed: {(result.stderr or result.stdout).strip()}"
+        )
+    return (result.stdout or "").strip() or f"resized {path!r} to {size!r}"
+
+
 @dataclass
 class VM:
     name: str

@@ -18,6 +18,7 @@ EXPECTED_TOOLS = {
     "qemu_machines",
     "qemu_cpu_models",
     "qemu_disk_create",
+    "qemu_disk_resize",
     "qemu_screenshot",
     "qemu_type",
     "qemu_key",

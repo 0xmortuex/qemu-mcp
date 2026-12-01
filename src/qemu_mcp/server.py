@@ -747,6 +747,27 @@ def qemu_disk_create(path: str, size: str, format: str = "qcow2") -> str:
     return vmmod.disk_create(path, size, format)
 
 
+# Destructive: shrink=True can discard data stored past the new end of the
+# image. Not idempotent: a relative size ("+5G") compounds on a second call,
+# and a repeated absolute size may be rejected by qemu-img as a no-op resize
+# depending on version, so this isn't claimed as a safe repeat either way.
+@tool(read_only=False, destructive=True, idempotent=False, open_world=False)
+def qemu_disk_resize(path: str, size: str, shrink: bool = False) -> str:
+    """Resize an existing disk image via `qemu-img resize`.
+
+    qemu_disk_create's image is a fixed size from creation - this is the way
+    back to grow (or shrink) one later without needing the qemu-img shell
+    command directly. size is either an absolute size (same grammar as
+    qemu_disk_create's size, e.g. "20G") to set the new total size, or a
+    signed relative size ("+5G" to grow, "-1G" to shrink) to adjust the
+    current one. shrink must be True to actually shrink a disk below its
+    current size - qemu-img refuses otherwise, since shrinking can discard
+    any data stored past the new end of the image. path must already exist
+    (use qemu_disk_create for a new image).
+    """
+    return vmmod.disk_resize(path, size, shrink)
+
+
 # Not read-only: it reaps VMs that exited on their own, deleting their
 # workdir and serial log (see qemu_serial).
 @tool(read_only=False, destructive=True, idempotent=True, open_world=False)

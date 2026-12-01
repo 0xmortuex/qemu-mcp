@@ -90,6 +90,11 @@ was tested, what still needs a real QEMU boot) behind each entry.
   `qemu_serial`'s job), so a warning or silently-ignored flag QEMU itself
   printed is visible instead of only surfacing when a boot fails outright.
   Works after the VM has exited too, same as `qemu_serial`.
+- `qemu_disk_resize` — grow or shrink an existing disk image via `qemu-img
+  resize` (absolute size, e.g. `"20G"`, or relative, e.g. `"+5G"`/`"-1G"`;
+  `shrink=true` required to actually shrink, since that can discard data
+  past the new end), the way back to change a `qemu_disk_create`d image's
+  size without needing the raw `qemu-img` shell command.
 
 ### Changed
 - `qemu_wait_serial` now searches only output after the previous successful wait's match

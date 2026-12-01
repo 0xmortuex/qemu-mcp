@@ -37,6 +37,7 @@ The existing ones assume a *full, running guest OS* — they exec commands over 
 | `qemu_machines` | Report `qemu-system-<arch> -M help` output: every valid `qemu_boot` `machine` value for that arch, without booting a VM |
 | `qemu_cpu_models` | Report `qemu-system-<arch> -cpu help` output: every valid `qemu_boot` `cpu` value for that arch, without booting a VM |
 | `qemu_disk_create` | Create a fresh disk image via `qemu-img create` (`format` `"qcow2"`/`"raw"`, `size` like `"10G"`), ready for `qemu_boot`'s `disk` param — `qemu_boot` never creates one itself |
+| `qemu_disk_resize` | Grow or shrink an existing disk image via `qemu-img resize`. `size` is absolute (`"20G"`) or relative (`"+5G"`/`"-1G"`); `shrink=true` is required to actually shrink below the current size, since that can discard data past the new end |
 | `qemu_screenshot` | PNG of the guest's display, straight from the framebuffer |
 | `qemu_type` | Type text as keyboard input (`\n` = Enter, shifted symbols handled, tunable keystroke delay) |
 | `qemu_key` | Press a key or chord: `enter`, `esc`, `f12`, `ctrl-alt-f2`… |
