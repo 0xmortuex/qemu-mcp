@@ -361,6 +361,45 @@ def test_disk_resize_wraps_a_qemu_img_failure(tmp_path, monkeypatch):
         vm.disk_resize(str(disk), "-1G")
 
 
+def test_disk_resize_refuses_a_disk_attached_to_a_running_vm(tmp_path):
+    disk = tmp_path / "attached.qcow2"
+    disk.write_bytes(b"not a real disk")
+    workdir = tmp_path / "running-vm-workdir"
+    workdir.mkdir()
+    running = _register_fake_vm("disk-in-use", workdir)
+    running.proc = _RunningFakeProc()
+    running.cmdline = ["qemu-system-x86_64", "-drive", f"file={disk},format=qcow2"]
+
+    try:
+        with pytest.raises(RuntimeError, match="disk-in-use"):
+            vm.disk_resize(str(disk), "20G")
+    finally:
+        vm._vms.pop("disk-in-use", None)
+
+
+def test_disk_resize_allows_a_disk_not_attached_to_any_running_vm(tmp_path, monkeypatch):
+    # A VM is running, but its own -drive points at a *different* file -
+    # proves the check looks at which disk is attached, not just whether
+    # anything is running at all.
+    disk = tmp_path / "unattached.qcow2"
+    disk.write_bytes(b"not a real disk")
+    other_disk = tmp_path / "other.qcow2"
+    workdir = tmp_path / "running-vm-workdir2"
+    workdir.mkdir()
+    running = _register_fake_vm("other-vm", workdir)
+    running.proc = _RunningFakeProc()
+    running.cmdline = ["qemu-system-x86_64", "-drive", f"file={other_disk},format=qcow2"]
+    monkeypatch.setenv("PATH", "")
+
+    try:
+        # Past the running-VM check, size validation happens before
+        # find_qemu_img() is ever called - an empty PATH proves that.
+        with pytest.raises(FileNotFoundError, match="qemu-img"):
+            vm.disk_resize(str(disk), "20G")
+    finally:
+        vm._vms.pop("other-vm", None)
+
+
 @pytest.mark.parametrize("name", ["", "foo/bar", "foo\\bar", ".", ".."])
 def test_boot_rejects_invalid_names(name):
     try:

@@ -763,7 +763,11 @@ def qemu_disk_resize(path: str, size: str, shrink: bool = False) -> str:
     current one. shrink must be True to actually shrink a disk below its
     current size - qemu-img refuses otherwise, since shrinking can discard
     any data stored past the new end of the image. path must already exist
-    (use qemu_disk_create for a new image).
+    (use qemu_disk_create for a new image). Refuses to run if path is
+    currently attached to a VM that's still running (resizing a live VM's
+    disk file out from under it can corrupt it) - stop that VM first, or
+    use QEMU's live block_resize QMP command (via qemu_qmp) if it must stay
+    running.
     """
     return vmmod.disk_resize(path, size, shrink)
 

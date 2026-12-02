@@ -286,3 +286,9 @@ was tested, what still needs a real QEMU boot) behind each entry.
   `["ctrl"]`, the same result as leaving the extra `-` off entirely,
   hiding a likely typo instead of flagging it. A plain `-` delimiter now
   requires a key name on both sides.
+- `qemu_disk_resize` had no check against the disk being currently attached
+  to a running VM - running `qemu-img resize` against a file a live QEMU
+  process still has open can corrupt it, since that process's own
+  block-layer state goes stale out from under it. It now refuses with a
+  clear error naming the running VM, pointing at `qemu_stop` or QEMU's live
+  `block_resize` QMP command (via `qemu_qmp`) instead.

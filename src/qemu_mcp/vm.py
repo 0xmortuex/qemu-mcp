@@ -500,6 +500,42 @@ _DISK_RESIZE_SIZE_RE = re.compile(
 )
 
 
+def _running_vm_using_disk(path: str) -> str | None:
+    """Name of a currently running VM with `path` attached via -drive, or None.
+
+    qemu-img resize rewrites a qcow2 image's own metadata in place (or
+    truncates/extends a raw image's file) - doing that while a running QEMU
+    process still has the same file open corrupts it, since that process's
+    own in-memory block-layer state (qcow2 header fields it cached at open
+    time, its view of the raw file's length) goes stale out from under it
+    instead of being updated through QEMU's block layer. QEMU has its own
+    live QMP `block_resize` command for exactly this case, which is the
+    pointer given in disk_resize()'s error instead of a flat refusal.
+    """
+    try:
+        target = os.path.realpath(path)
+    except OSError:
+        target = path
+    for candidate in list_vms():
+        if not candidate.running:
+            continue
+        argv = candidate.cmdline
+        for flag, value in zip(argv, argv[1:]):
+            if flag != "-drive":
+                continue
+            for opt in value.split(","):
+                if not opt.startswith("file="):
+                    continue
+                file_val = opt[len("file="):]
+                try:
+                    candidate_path = os.path.realpath(file_val)
+                except OSError:
+                    candidate_path = file_val
+                if candidate_path == target:
+                    return candidate.name
+    return None
+
+
 def disk_resize(path: str, size: str, shrink: bool = False) -> str:
     """Resize an existing disk image via `qemu-img resize [--shrink] <path> <size>`.
 
@@ -509,15 +545,33 @@ def disk_resize(path: str, size: str, shrink: bool = False) -> str:
     is qemu-img's own resize grammar: an absolute size (same grammar as
     qemu_disk_create's size, e.g. "20G") to set the new total size, or a
     signed relative size (e.g. "+5G" to grow, "-1G" to shrink) to adjust the
-    current one. Validates path exists and size is well-formed and nonzero
-    before running qemu-img. shrink must be True to actually shrink a disk
-    below its current size - qemu-img itself refuses otherwise, since
-    shrinking can discard data stored past the new end of the image; this
-    just forwards that same --shrink flag rather than re-implementing the
-    safety check.
+    current one. Validates path exists, is not the disk of a currently
+    running VM (see below), and size is well-formed and nonzero before
+    running qemu-img. shrink must be True to actually shrink a disk below
+    its current size - qemu-img itself refuses otherwise, since shrinking
+    can discard data stored past the new end of the image; this just
+    forwards that same --shrink flag rather than re-implementing the safety
+    check.
+
+    Refuses to resize a disk that's attached (via qemu_boot's own `disk` or
+    a `-drive` in `extra_args`) to a currently running VM - running
+    qemu-img against the same file a live QEMU process has open can corrupt
+    it, since QEMU's own block layer never sees the change. Stop the VM
+    first, or use QEMU's live `block_resize` QMP command instead (via
+    qemu_qmp) if the VM must stay running.
     """
     if not os.path.isfile(path):
         raise FileNotFoundError(f"path not found: {path}")
+    running_vm = _running_vm_using_disk(path)
+    if running_vm is not None:
+        raise RuntimeError(
+            f"refusing to resize {path!r}: VM {running_vm!r} is currently running "
+            "with this disk attached - resizing a disk image out from under a live "
+            "QEMU process can corrupt it. Stop the VM first (qemu_stop), or resize it "
+            f"live instead via qemu_qmp({running_vm!r}, \"block_resize\", "
+            '{"device": "<block-node-name>", "size": <new-size-in-bytes>}) '
+            "(block-node name from qemu_qmp's query-block)."
+        )
     size_match = _DISK_RESIZE_SIZE_RE.match(size)
     if not size_match:
         raise ValueError(
