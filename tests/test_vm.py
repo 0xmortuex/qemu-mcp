@@ -400,6 +400,77 @@ def test_disk_resize_allows_a_disk_not_attached_to_any_running_vm(tmp_path, monk
         vm._vms.pop("other-vm", None)
 
 
+def test_disk_resize_refuses_a_disk_a_boot_call_has_in_flight(tmp_path):
+    # Simulates the window between boot()'s Popen() (QEMU already has the
+    # disk file open) and its QMP handshake finishing (only then is the VM
+    # registered in _vms, where the running-VM check above would catch it) -
+    # _booting_disk_paths is what boot() itself uses to mark this window.
+    disk = tmp_path / "booting.qcow2"
+    disk.write_bytes(b"not a real disk")
+    target = os.path.realpath(str(disk))
+
+    try:
+        vm._booting_disk_paths[target] = "booting-vm"
+        with pytest.raises(RuntimeError, match="booting-vm"):
+            vm.disk_resize(str(disk), "20G")
+    finally:
+        vm._booting_disk_paths.pop(target, None)
+
+
+def test_disk_resize_allows_a_disk_no_boot_call_has_in_flight(tmp_path, monkeypatch):
+    disk = tmp_path / "idle.qcow2"
+    disk.write_bytes(b"not a real disk")
+    monkeypatch.setenv("PATH", "")
+
+    # Past both the running-VM and in-flight-boot checks, size validation
+    # happens before find_qemu_img() is ever called - an empty PATH proves
+    # that, same as test_disk_resize_allows_a_disk_not_attached_to_any_running_vm.
+    with pytest.raises(FileNotFoundError, match="qemu-img"):
+        vm.disk_resize(str(disk), "20G")
+
+
+class _SnapshottingQMPClient:
+    """Stands in for QMPClient: on construction, records a snapshot of
+    vm._booting_disk_paths instead of actually connecting, so a test can see
+    exactly what boot() had registered at the moment QEMU's process is
+    already running but the VM isn't in _vms yet."""
+
+    snapshot: dict[str, str] = {}
+
+    def __init__(self, port, connect_timeout=20.0, read_timeout=15.0):
+        _SnapshottingQMPClient.snapshot = dict(vm._booting_disk_paths)
+
+    def command(self, name, **kwargs):
+        return {}
+
+    def close(self):
+        pass
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fake binary is a POSIX shell script")
+def test_boot_registers_and_clears_its_booting_disk_path(tmp_path, monkeypatch):
+    _make_fake_qemu_script(tmp_path, "exit 0")
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ.get("PATH", ""))
+    monkeypatch.setattr(vm, "QMPClient", _SnapshottingQMPClient)
+    disk = tmp_path / "boot.img"
+    disk.write_bytes(b"")
+    target = os.path.realpath(str(disk))
+
+    try:
+        booted = vm.boot(
+            name="boot-disk-path-tracking", arch="x86_64", memory_mb=64,
+            iso=None, kernel=None, append=None, initrd=None, disk=str(disk),
+            extra_args=None,
+        )
+        assert _SnapshottingQMPClient.snapshot.get(target) == "boot-disk-path-tracking"
+    finally:
+        booted = vm._vms.pop("boot-disk-path-tracking", None)
+        if booted is not None:
+            booted.proc.wait(timeout=3)
+            shutil.rmtree(booted.workdir, ignore_errors=True)
+    assert target not in vm._booting_disk_paths
+
+
 @pytest.mark.parametrize("name", ["", "foo/bar", "foo\\bar", ".", ".."])
 def test_boot_rejects_invalid_names(name):
     try:

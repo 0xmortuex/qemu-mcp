@@ -292,3 +292,10 @@ was tested, what still needs a real QEMU boot) behind each entry.
   block-layer state goes stale out from under it. It now refuses with a
   clear error naming the running VM, pointing at `qemu_stop` or QEMU's live
   `block_resize` QMP command (via `qemu_qmp`) instead.
+- `qemu_disk_resize`'s running-VM check only looked at `_vms`, but a VM
+  isn't registered there until its `qemu_boot` call's QMP handshake
+  finishes - QEMU already has the disk file open from the moment its
+  process launches, well before that. A `qemu_disk_resize` racing a
+  `qemu_boot` call for the same disk in that window slipped past the
+  running-VM check entirely. `qemu_disk_resize` now also refuses while a
+  `qemu_boot` call for that disk is still in flight.

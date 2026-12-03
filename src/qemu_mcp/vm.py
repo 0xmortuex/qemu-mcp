@@ -500,6 +500,28 @@ _DISK_RESIZE_SIZE_RE = re.compile(
 )
 
 
+def _drive_file_realpaths(argv: list[str]) -> set[str]:
+    """realpath() of every `file=` option on a `-drive` flag in `argv`.
+
+    Shared between _running_vm_using_disk() (scanning a registered VM's
+    stored cmdline) and boot() (scanning the argv it's about to Popen, before
+    any VM is registered) so both recognize the same disk the same way.
+    """
+    paths: set[str] = set()
+    for flag, value in zip(argv, argv[1:]):
+        if flag != "-drive":
+            continue
+        for opt in value.split(","):
+            if not opt.startswith("file="):
+                continue
+            file_val = opt[len("file="):]
+            try:
+                paths.add(os.path.realpath(file_val))
+            except OSError:
+                paths.add(file_val)
+    return paths
+
+
 def _running_vm_using_disk(path: str) -> str | None:
     """Name of a currently running VM with `path` attached via -drive, or None.
 
@@ -519,21 +541,26 @@ def _running_vm_using_disk(path: str) -> str | None:
     for candidate in list_vms():
         if not candidate.running:
             continue
-        argv = candidate.cmdline
-        for flag, value in zip(argv, argv[1:]):
-            if flag != "-drive":
-                continue
-            for opt in value.split(","):
-                if not opt.startswith("file="):
-                    continue
-                file_val = opt[len("file="):]
-                try:
-                    candidate_path = os.path.realpath(file_val)
-                except OSError:
-                    candidate_path = file_val
-                if candidate_path == target:
-                    return candidate.name
+        if target in _drive_file_realpaths(candidate.cmdline):
+            return candidate.name
     return None
+
+
+def _booting_vm_using_disk(path: str) -> str | None:
+    """Name of a VM whose in-flight boot() call has already committed `path`
+    to a -drive, or None.
+
+    A VM isn't registered in _vms (so _running_vm_using_disk can't find it)
+    until its QMP handshake finishes, but QEMU already has the disk file
+    open from the moment boot()'s Popen() returns - well before that. See
+    _booting_disk_paths.
+    """
+    try:
+        target = os.path.realpath(path)
+    except OSError:
+        target = path
+    with _vms_lock:
+        return _booting_disk_paths.get(target)
 
 
 def disk_resize(path: str, size: str, shrink: bool = False) -> str:
@@ -554,7 +581,9 @@ def disk_resize(path: str, size: str, shrink: bool = False) -> str:
     check.
 
     Refuses to resize a disk that's attached (via qemu_boot's own `disk` or
-    a `-drive` in `extra_args`) to a currently running VM - running
+    a `-drive` in `extra_args`) to a currently running VM, or to one whose
+    qemu_boot call is still in flight (QEMU already has the file open from
+    the moment it launches, well before qemu_boot returns) - running
     qemu-img against the same file a live QEMU process has open can corrupt
     it, since QEMU's own block layer never sees the change. Stop the VM
     first, or use QEMU's live `block_resize` QMP command instead (via
@@ -571,6 +600,13 @@ def disk_resize(path: str, size: str, shrink: bool = False) -> str:
             f"live instead via qemu_qmp({running_vm!r}, \"block_resize\", "
             '{"device": "<block-node-name>", "size": <new-size-in-bytes>}) '
             "(block-node name from qemu_qmp's query-block)."
+        )
+    booting_vm = _booting_vm_using_disk(path)
+    if booting_vm is not None:
+        raise RuntimeError(
+            f"refusing to resize {path!r}: a qemu_boot call for VM {booting_vm!r} "
+            "is already attaching this disk - QEMU may already have the file open. "
+            "Wait for that boot to finish (or fail) and retry."
         )
     size_match = _DISK_RESIZE_SIZE_RE.match(size)
     if not size_match:
@@ -677,6 +713,13 @@ _vms_lock = threading.Lock()
 # already running" check and then race to overwrite _vms[name], leaking
 # whichever QEMU process lost.
 _booting: set[str] = set()
+# realpath(file=...) of every -drive a boot() call has committed to (from just
+# before its QEMU process is launched until that call returns or raises),
+# mapped to the VM name booting it - closes a second window disk_resize()'s
+# running-VM check alone can't see: a VM isn't in _vms (so list_vms() can't
+# find it) until its QMP handshake finishes, but QEMU already has the disk
+# file open from the moment Popen() returns, well before that.
+_booting_disk_paths: dict[str, str] = {}
 # Per-name count of in-flight long-running callers (qemu_wait_serial,
 # qemu_wait_screen, qemu_screenshot, qemu_qmp, qemu_serial_send) currently
 # using a VM's qmp/serial_console/workdir. stop() and reap_dead() each wait
@@ -866,6 +909,13 @@ def boot(
         hostfwd=hostfwd, no_reboot=no_reboot, no_shutdown=no_shutdown,
     )
 
+    # Same -drive scan _running_vm_using_disk() does on a registered VM's
+    # cmdline, run here on the argv this call is about to launch - see
+    # _booting_disk_paths.
+    boot_disk_paths = _drive_file_realpaths(
+        (["-drive", f"file={disk}"] if disk else []) + extra_argv
+    )
+
     reap_dead()
     with _vms_lock:
         stale = _vms.get(name)
@@ -876,6 +926,8 @@ def boot(
                 f"a VM named {name!r} is already being booted by a concurrent call"
             )
         _booting.add(name)
+        for drive_path in boot_disk_paths:
+            _booting_disk_paths[drive_path] = name
 
     try:
         if not (iso or kernel or disk):
@@ -994,6 +1046,9 @@ def boot(
     finally:
         with _vms_lock:
             _booting.discard(name)
+            for drive_path in boot_disk_paths:
+                if _booting_disk_paths.get(drive_path) == name:
+                    del _booting_disk_paths[drive_path]
 
 
 def stop(
