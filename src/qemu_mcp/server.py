@@ -101,6 +101,7 @@ def qemu_boot(
     no_shutdown: bool = False,
     qmp_connect_timeout_s: float = 20.0,
     qmp_read_timeout_s: float = 15.0,
+    max_runtime_s: float | None = None,
 ) -> str:
     """Boot a QEMU VM headless and register it under `name`.
 
@@ -204,6 +205,11 @@ def qemu_boot(
     for this VM, like qemu_qmp or qemu_snapshot_save) waits for a response -
     raise it if you expect a command that can legitimately run long. Both
     timeouts must be positive.
+    max_runtime_s, if given, force-stops the VM (same as qemu_stop(force=True))
+    that many seconds after it boots - a safety net against a VM an agent
+    boots and then forgets to qemu_stop, which otherwise keeps its QEMU
+    process, QMP/serial ports, and workdir alive forever. Calling qemu_stop
+    yourself before the deadline cancels it. Must be positive when given.
     The VM keeps running until qemu_stop; serial output is captured continuously.
     """
     vm = vmmod.boot(
@@ -212,6 +218,7 @@ def qemu_boot(
         smp_maxcpus=smp_maxcpus, accel=accel, cpu=cpu, hostfwd=hostfwd,
         no_reboot=no_reboot, no_shutdown=no_shutdown,
         qmp_connect_timeout_s=qmp_connect_timeout_s, qmp_read_timeout_s=qmp_read_timeout_s,
+        max_runtime_s=max_runtime_s,
     )
     machine_note = f", -M {machine}" if machine else ""
     smp_bits = [str(smp)] if smp else []
@@ -225,10 +232,11 @@ def qemu_boot(
     hostfwd_note = f", hostfwd={hostfwd}" if hostfwd else ""
     no_reboot_note = ", -no-reboot" if no_reboot else ""
     no_shutdown_note = ", -no-shutdown" if no_shutdown else ""
+    max_runtime_note = f", auto-stops in {max_runtime_s:g}s" if max_runtime_s else ""
     return (
         f"VM {name!r} booted (pid {vm.proc.pid}, {arch}, {memory_mb} MB"
         f"{machine_note}{smp_note}{accel_note}{cpu_note}{hostfwd_note}"
-        f"{no_reboot_note}{no_shutdown_note}).\n"
+        f"{no_reboot_note}{no_shutdown_note}{max_runtime_note}).\n"
         f"Serial log: {vm.serial_path}\n"
         f"Next: qemu_wait_serial for a boot marker, or qemu_screenshot to see the display."
     )
@@ -786,6 +794,9 @@ def qemu_list() -> str:
     a `query-status` QMP call per running VM, so a VM whose QMP connection
     can't answer right now (mid-command, or a connection that just dropped)
     falls back to plain "running" rather than failing the whole listing.
+    A VM booted with max_runtime_s shows "auto-stops in Ns" (clamped at 0,
+    for the brief window between the deadline passing and the timer
+    actually reaping it).
     """
     vms = vmmod.list_vms()
     if not vms:
@@ -804,8 +815,13 @@ def qemu_list() -> str:
             state = f"exited({vm.proc.returncode})"
         machine_note = f" -M {vm.machine}" if vm.machine else ""
         hostfwd_note = f", hostfwd={vm.hostfwd}" if vm.hostfwd else ""
+        max_runtime_note = ""
+        if vm.max_runtime_s is not None:
+            remaining = max(0, int(vm.started_at + vm.max_runtime_s - time.monotonic()))
+            max_runtime_note = f", auto-stops in {remaining}s"
         rows.append(
-            f"{vm.name}: {state}, {vm.arch}{machine_note}{hostfwd_note}, pid {vm.proc.pid}, "
+            f"{vm.name}: {state}, {vm.arch}{machine_note}{hostfwd_note}{max_runtime_note}, "
+            f"pid {vm.proc.pid}, "
             f"up {int(time.monotonic() - vm.started_at)}s, "
             f"serial {os.path.getsize(vm.serial_path) if os.path.isfile(vm.serial_path) else 0} bytes"
         )

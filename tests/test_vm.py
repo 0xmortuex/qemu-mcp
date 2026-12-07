@@ -644,6 +644,20 @@ def test_boot_rejects_non_positive_qmp_read_timeout(qmp_read_timeout_s):
         assert repr(qmp_read_timeout_s) in str(e)
 
 
+@pytest.mark.parametrize("max_runtime_s", [0, -1, -30.5])
+def test_boot_rejects_non_positive_max_runtime_s(max_runtime_s):
+    try:
+        vm.boot(
+            name="valid-name", arch="x86_64", memory_mb=64,
+            iso="whatever", kernel=None, append=None, initrd=None,
+            disk=None, extra_args=None,
+            max_runtime_s=max_runtime_s,
+        )
+        assert False, "expected ValueError"
+    except ValueError as e:
+        assert repr(max_runtime_s) in str(e)
+
+
 @pytest.mark.parametrize(
     "hostfwd", ["2222-22", "tcp:2222-22", "tcp::2222-22", "tcp::abc-:22", "::2222-", ""]
 )
@@ -1674,6 +1688,41 @@ def test_qemu_list_omits_hostfwd_note_when_unset(tmp_path):
 
     line = next(r for r in rows.splitlines() if r.startswith("list-test4:"))
     assert "hostfwd" not in line
+
+
+def test_qemu_list_reports_max_runtime_s_remaining(tmp_path):
+    from qemu_mcp import server
+
+    workdir = tmp_path / "qemu-mcp-list-test5"
+    workdir.mkdir()
+    fake = _register_fake_vm("list-test5", workdir)
+    fake.max_runtime_s = 30.0
+
+    try:
+        rows = server.qemu_list()
+    finally:
+        vm._vms.pop("list-test5", None)
+
+    line = next(r for r in rows.splitlines() if r.startswith("list-test5:"))
+    match = re.search(r"auto-stops in (\d+)s", line)
+    assert match is not None, line
+    assert 0 <= int(match.group(1)) <= 30
+
+
+def test_qemu_list_omits_max_runtime_note_when_unset(tmp_path):
+    from qemu_mcp import server
+
+    workdir = tmp_path / "qemu-mcp-list-test6"
+    workdir.mkdir()
+    _register_fake_vm("list-test6", workdir)
+
+    try:
+        rows = server.qemu_list()
+    finally:
+        vm._vms.pop("list-test6", None)
+
+    line = next(r for r in rows.splitlines() if r.startswith("list-test6:"))
+    assert "auto-stops" not in line
 
 
 class _QueryStatusQMP(_FakeQMP):
@@ -2780,6 +2829,180 @@ class _RecordingQMPClient:
 
     def close(self):
         pass
+
+
+class _FakeTimer:
+    """Stands in for threading.Timer: records construction/start/cancel
+    instead of actually scheduling a background thread, so a test can
+    assert vm.boot() schedules (or doesn't schedule) a max_runtime_s auto-stop
+    timer without waiting out a real delay."""
+
+    instances: list["_FakeTimer"] = []
+
+    def __init__(self, interval, function, args=()):
+        self.interval = interval
+        self.function = function
+        self.args = args
+        self.daemon = False
+        self.started = False
+        self.cancelled = False
+        _FakeTimer.instances.append(self)
+
+    def start(self):
+        self.started = True
+
+    def cancel(self):
+        self.cancelled = True
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fake binary is a POSIX shell script")
+def test_boot_schedules_an_auto_stop_timer_when_max_runtime_s_given(tmp_path, monkeypatch):
+    _make_fake_qemu_script(tmp_path, "exit 0")
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ.get("PATH", ""))
+    _RecordingQMPClient.calls = []
+    monkeypatch.setattr(vm, "QMPClient", _RecordingQMPClient)
+    _FakeTimer.instances = []
+    monkeypatch.setattr(vm.threading, "Timer", _FakeTimer)
+    iso = tmp_path / "fake.iso"
+    iso.write_bytes(b"")
+
+    try:
+        booted = vm.boot(
+            name="boot-with-max-runtime", arch="x86_64", memory_mb=64,
+            iso=str(iso), kernel=None, append=None, initrd=None,
+            disk=None, extra_args=None, max_runtime_s=30,
+        )
+        assert len(_FakeTimer.instances) == 1
+        timer = _FakeTimer.instances[0]
+        assert timer.interval == 30
+        assert timer.function is vm._auto_stop_on_timeout
+        assert timer.args == ("boot-with-max-runtime", booted)
+        assert timer.started, "timer was constructed but never started"
+        assert timer.daemon is True, "a non-daemon timer would block process exit"
+        assert booted.max_runtime_timer is timer
+    finally:
+        booted = vm._vms.pop("boot-with-max-runtime", None)
+        if booted is not None:
+            booted.proc.wait(timeout=3)
+            shutil.rmtree(booted.workdir, ignore_errors=True)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fake binary is a POSIX shell script")
+def test_boot_does_not_schedule_an_auto_stop_timer_when_max_runtime_s_not_given(tmp_path, monkeypatch):
+    _make_fake_qemu_script(tmp_path, "exit 0")
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ.get("PATH", ""))
+    _RecordingQMPClient.calls = []
+    monkeypatch.setattr(vm, "QMPClient", _RecordingQMPClient)
+    _FakeTimer.instances = []
+    monkeypatch.setattr(vm.threading, "Timer", _FakeTimer)
+    iso = tmp_path / "fake.iso"
+    iso.write_bytes(b"")
+
+    try:
+        booted = vm.boot(
+            name="boot-without-max-runtime", arch="x86_64", memory_mb=64,
+            iso=str(iso), kernel=None, append=None, initrd=None,
+            disk=None, extra_args=None,
+        )
+        assert _FakeTimer.instances == []
+        assert booted.max_runtime_timer is None
+    finally:
+        booted = vm._vms.pop("boot-without-max-runtime", None)
+        if booted is not None:
+            booted.proc.wait(timeout=3)
+            shutil.rmtree(booted.workdir, ignore_errors=True)
+
+
+class _FakeCancelTimer:
+    """Minimal stand-in for an already-scheduled threading.Timer - only
+    tracks whether cancel() was called."""
+
+    def __init__(self):
+        self.cancelled = False
+
+    def cancel(self):
+        self.cancelled = True
+
+
+def test_stop_cancels_the_auto_stop_timer(tmp_path):
+    workdir = tmp_path / "qemu-mcp-cancel-timer-test"
+    workdir.mkdir()
+    fake = _register_fake_vm("cancel-timer-test", workdir)
+    fake.max_runtime_timer = _FakeCancelTimer()
+
+    try:
+        vm.stop("cancel-timer-test", force=True)
+    finally:
+        vm._vms.pop("cancel-timer-test", None)
+
+    assert fake.max_runtime_timer.cancelled, (
+        "stop() must cancel a pending max_runtime_s timer, or it fires a "
+        "pointless second stop() after the VM is already gone"
+    )
+
+
+def test_reap_dead_cancels_the_auto_stop_timer(tmp_path):
+    workdir = tmp_path / "qemu-mcp-reap-cancel-timer-test"
+    workdir.mkdir()
+    fake = _register_fake_vm("reap-cancel-timer-test", workdir)
+    fake.max_runtime_timer = _FakeCancelTimer()
+    # _FakeProc (the default from _register_fake_vm) already reports exited,
+    # so reap_dead() should pick this VM up.
+
+    try:
+        reaped = vm.reap_dead()
+    finally:
+        vm._vms.pop("reap-cancel-timer-test", None)
+
+    assert "reap-cancel-timer-test" in reaped
+    assert fake.max_runtime_timer.cancelled, (
+        "reap_dead() must cancel a pending max_runtime_s timer for a VM "
+        "that already exited on its own, or it fires a pointless stop() "
+        "later - possibly against an unrelated VM that reuses the name"
+    )
+
+
+def test_auto_stop_on_timeout_force_stops_the_still_registered_vm(tmp_path):
+    workdir = tmp_path / "qemu-mcp-auto-stop-test"
+    workdir.mkdir()
+    fake = _register_fake_vm("auto-stop-test", workdir)
+    fake.proc = _QuitExitsProc()
+
+    try:
+        vm._auto_stop_on_timeout("auto-stop-test", fake)
+        assert "auto-stop-test" not in vm._vms
+    finally:
+        vm._vms.pop("auto-stop-test", None)
+
+
+def test_auto_stop_on_timeout_is_a_noop_for_a_replaced_vm(tmp_path):
+    # If the VM this timer belongs to was already stopped (and reaped) and
+    # a *different* VM later booted under the same name, the timer firing
+    # must not kill that unrelated, newer VM.
+    workdir = tmp_path / "qemu-mcp-auto-stop-replaced-test"
+    workdir.mkdir()
+    stale = _register_fake_vm("auto-stop-replaced-test", workdir)
+    stale.proc = _QuitExitsProc()
+    current = _register_fake_vm("auto-stop-replaced-test", workdir)
+    current.proc = _RunningFakeProc()
+
+    try:
+        vm._auto_stop_on_timeout("auto-stop-replaced-test", stale)
+        assert vm._vms["auto-stop-replaced-test"] is current
+        assert current.proc.poll() is None, "the current, unrelated VM must not be stopped"
+    finally:
+        vm._vms.pop("auto-stop-replaced-test", None)
+
+
+def test_auto_stop_on_timeout_is_a_noop_when_the_vm_is_already_gone(tmp_path):
+    workdir = tmp_path / "qemu-mcp-auto-stop-gone-test"
+    workdir.mkdir()
+    fake = _register_fake_vm("auto-stop-gone-test", workdir)
+    vm._vms.pop("auto-stop-gone-test", None)
+
+    # Must not raise - stop()'s KeyError (no VM registered under this name
+    # any more) is exactly the benign race this callback exists to absorb.
+    vm._auto_stop_on_timeout("auto-stop-gone-test", fake)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="fake binary is a POSIX shell script")

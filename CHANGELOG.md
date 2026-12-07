@@ -95,6 +95,11 @@ was tested, what still needs a real QEMU boot) behind each entry.
   `shrink=true` required to actually shrink, since that can discard data
   past the new end), the way back to change a `qemu_disk_create`d image's
   size without needing the raw `qemu-img` shell command.
+- `max_runtime_s` parameter on `qemu_boot` — force-stops the VM that many
+  seconds after it boots, a safety net against a VM an agent forgets to
+  `qemu_stop` that would otherwise keep its QEMU process, QMP/serial
+  ports, and workdir alive forever; `qemu_stop` before the deadline cancels
+  it. Remaining time shown per-VM in `qemu_list` as `auto-stops in Ns`.
 
 ### Changed
 - `qemu_wait_serial` now searches only output after the previous successful wait's match

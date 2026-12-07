@@ -648,6 +648,12 @@ class VM:
     arch: str
     machine: str | None = None
     hostfwd: str | None = None
+    max_runtime_s: float | None = None
+    # Background timer that force-stops this VM max_runtime_s after boot, or
+    # None if max_runtime_s wasn't given. stop()/reap_dead() cancel it so an
+    # explicitly-stopped (or already-reaped) VM doesn't get a second,
+    # pointless stop() call once the deadline arrives.
+    max_runtime_timer: threading.Timer | None = None
     started_at: float = field(default_factory=time.monotonic)
     # Serial-log byte offset just past the last qemu_wait_serial match, so
     # the next wait only sees new output (e.g. the prompt after a command).
@@ -823,6 +829,8 @@ def reap_dead() -> list[str]:
         dead = [name for name, vm in _vms.items() if not vm.running]
         stale_vms = [(name, _vms.pop(name)) for name in dead]
     for name, stale in stale_vms:
+        if stale.max_runtime_timer is not None:
+            stale.max_runtime_timer.cancel()
         _wait_until_not_in_use(name)
         stale.qmp.close()
         stale.serial_console.close()
@@ -832,6 +840,25 @@ def reap_dead() -> list[str]:
 
 def tail(text: str, lines: int) -> str:
     return "\n".join(text.splitlines()[-lines:])
+
+
+def _auto_stop_on_timeout(name: str, booted_vm: "VM") -> None:
+    """max_runtime_s timer callback: force-stop booted_vm if it's still the
+    VM registered under `name`.
+
+    Runs on a background Timer thread, so it must not kill the wrong VM if
+    this one was already stopped (and reaped) and a different VM later
+    booted under the same name - stop()'s own identity check (passing
+    _expected_vm) makes that atomic with the registry lookup it already
+    does, instead of racing a separate check-then-act here.
+    """
+    try:
+        stop(name, force=True, _expected_vm=booted_vm)
+    except KeyError:
+        # Already stopped/reaped (by qemu_stop, or reap_dead() noticing it
+        # exited on its own) before the timer fired, or the name was reused
+        # by a different VM in the meantime - both benign, nothing to do.
+        pass
 
 
 def boot(
@@ -857,6 +884,7 @@ def boot(
     no_shutdown: bool = False,
     qmp_connect_timeout_s: float = 20.0,
     qmp_read_timeout_s: float = 15.0,
+    max_runtime_s: float | None = None,
 ) -> VM:
     if not name or "/" in name or "\\" in name or name in (".", ".."):
         raise ValueError(
@@ -895,6 +923,10 @@ def boot(
             f"invalid qmp_read_timeout_s {qmp_read_timeout_s!r}: must be positive "
             "(socket.settimeout rejects non-positive values with a raw ValueError, "
             "which would otherwise escape uncaught after QEMU is already running)"
+        )
+    if max_runtime_s is not None and max_runtime_s <= 0:
+        raise ValueError(
+            f"invalid max_runtime_s {max_runtime_s!r}: must be a positive number of seconds"
         )
     extra_argv: list[str] = []
     if extra_args:
@@ -1035,10 +1067,15 @@ def boot(
                     name=name, proc=proc, qmp=qmp, workdir=workdir,
                     serial_path=serial_path, serial_console=SerialConsole(serial_port),
                     qemu_log=qemu_log, cmdline=args, arch=arch, machine=machine,
-                    hostfwd=hostfwd,
+                    hostfwd=hostfwd, max_runtime_s=max_runtime_s,
                 )
                 with _vms_lock:
                     _vms[name] = vm
+                if max_runtime_s is not None:
+                    timer = threading.Timer(max_runtime_s, _auto_stop_on_timeout, args=(name, vm))
+                    timer.daemon = True
+                    vm.max_runtime_timer = timer
+                    timer.start()
                 return vm
 
         assert last_error is not None
@@ -1056,7 +1093,19 @@ def stop(
     force: bool,
     graceful_timeout_s: float = 10.0,
     kill_timeout_s: float = 3.0,
+    _expected_vm: "VM | None" = None,
 ) -> str:
+    """Stop the VM registered as `name`.
+
+    _expected_vm is for max_runtime_s's timer callback only: when given,
+    stop() is a no-op (raises KeyError, same as an unknown name) unless
+    _expected_vm is exactly the VM currently registered under `name` - so a
+    stale timer from a VM that was already stopped (and whose name was
+    reused by a later, unrelated boot()) can't kill that later VM instead.
+    The lookup and identity check happen under the same _vms_lock acquisition,
+    so there's no separate check-then-act window for a concurrent boot()/
+    stop() to land in between.
+    """
     if graceful_timeout_s <= 0:
         raise ValueError(
             f"invalid graceful_timeout_s {graceful_timeout_s!r}: must be positive"
@@ -1065,8 +1114,10 @@ def stop(
         raise ValueError(f"invalid kill_timeout_s {kill_timeout_s!r}: must be positive")
     with _vms_lock:
         vm = _vms.get(name)
-        if vm is None:
+        if vm is None or (_expected_vm is not None and vm is not _expected_vm):
             raise KeyError(f"no VM named {name!r}")
+    if vm.max_runtime_timer is not None:
+        vm.max_runtime_timer.cancel()
     outcome = "already exited"
     if vm.running:
         if not force:
