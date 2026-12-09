@@ -176,7 +176,13 @@ def qemu_boot(
     net0/e1000 pair instead of needing a second NIC - two rules claiming the
     same host port (e.g. "tcp::2222-:22,tcp::2222-:80") are rejected up
     front rather than each passing the pre-flight port-free probe below.
-    Each rule's host port and guest port must be 0-65535.
+    Each rule's host port and guest port must be 0-65535. A rule's host port
+    may also be the literal "auto" (e.g. "tcp::auto-:22") to have qemu_boot
+    pick a free port itself, the same way it already does for the QMP/
+    serial ports - useful when the caller doesn't care which host port is
+    used, just that it's free; multiple "auto" rules each get their own
+    port. The port actually chosen is reported back in this tool's return
+    value and in qemu_list's hostfwd= note, not the literal word "auto".
     no_reboot/no_shutdown map to QEMU's -no-reboot/-no-shutdown flags: without
     them, a guest kernel panic that triggers a triple fault or ACPI shutdown
     immediately restarts or exits the emulated machine, so by the time
@@ -229,7 +235,7 @@ def qemu_boot(
     smp_note = f", -smp {','.join(smp_bits)}" if smp_bits else ""
     accel_note = f", -accel {accel}" if accel else ""
     cpu_note = f", -cpu {cpu}" if cpu else ""
-    hostfwd_note = f", hostfwd={hostfwd}" if hostfwd else ""
+    hostfwd_note = f", hostfwd={vm.hostfwd}" if vm.hostfwd else ""
     no_reboot_note = ", -no-reboot" if no_reboot else ""
     no_shutdown_note = ", -no-shutdown" if no_shutdown else ""
     max_runtime_note = f", auto-stops in {max_runtime_s:g}s" if max_runtime_s else ""

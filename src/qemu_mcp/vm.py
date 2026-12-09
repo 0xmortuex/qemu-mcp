@@ -195,7 +195,7 @@ _SERIAL_BACKEND = f"chardev:{_SERIAL_CHARDEV_ID}"
 _HOSTFWD_NETDEV_ID = "net0"
 _HOSTFWD_NIC_MODEL = "e1000"
 _HOSTFWD_RE = re.compile(
-    r"^(?:(?P<proto>tcp|udp):)?(?P<hostaddr>[\w.]*):(?P<hostport>\d+)-[\w.]*:(?P<guestport>\d+)$"
+    r"^(?:(?P<proto>tcp|udp):)?(?P<hostaddr>[\w.]*):(?P<hostport>\d+|auto)-[\w.]*:(?P<guestport>\d+)$"
 )
 
 
@@ -244,6 +244,17 @@ def parse_hostfwd(hostfwd: str) -> list[str]:
     real QEMU here regardless of what this function accepts. _HOSTFWD_RE's
     hostaddr group ([\\w.]*) already can't match "[" or ":", so this already
     raises the same clear ValueError as any other malformed rule.
+
+    The literal host port "auto" (e.g. "tcp::auto-:22") is accepted as sugar
+    for "pick a free port the same way vm.boot() already does for the
+    QMP/serial ports": boot() substitutes a real _free_port() result for it
+    per rule, skips _check_hostfwd_port_free() for it (a freshly-bound-then-
+    released ephemeral port is already confirmed free), and reports the
+    chosen port back in qemu_boot's confirmation message and qemu_list
+    instead of the literal string. An "auto" rule is exempt from the
+    duplicate-port check below - each one resolves to its own port, so two
+    "auto" rules are never actually a collision, unlike two rules naming the
+    same literal port.
     """
     rules = [part.strip() for part in hostfwd.split(",")]
     seen: dict[tuple[str, str, str], str] = {}
@@ -252,19 +263,22 @@ def parse_hostfwd(hostfwd: str) -> list[str]:
             raise ValueError(
                 f"invalid hostfwd rule {rule!r} in {hostfwd!r}: each comma-separated "
                 "part must look like QEMU's hostfwd rule (e.g. \"tcp::2222-:22\"), "
-                "i.e. [tcp|udp]:[hostaddr]:hostport-[guestaddr]:guestport"
-            )
-        hostport_num = int(match.group("hostport"))
-        if hostport_num > 65535:
-            raise ValueError(
-                f"invalid hostfwd rule {rule!r} in {hostfwd!r}: host port "
-                f"{hostport_num} is out of range (must be 0-65535)"
+                "i.e. [tcp|udp]:[hostaddr]:hostport-[guestaddr]:guestport "
+                '(hostport may also be the literal "auto")'
             )
         guestport_num = int(match.group("guestport"))
         if guestport_num > 65535:
             raise ValueError(
                 f"invalid hostfwd rule {rule!r} in {hostfwd!r}: guest port "
                 f"{guestport_num} is out of range (must be 0-65535)"
+            )
+        if match.group("hostport") == "auto":
+            continue
+        hostport_num = int(match.group("hostport"))
+        if hostport_num > 65535:
+            raise ValueError(
+                f"invalid hostfwd rule {rule!r} in {hostfwd!r}: host port "
+                f"{hostport_num} is out of range (must be 0-65535)"
             )
         key = (
             match.group("proto") or "tcp",
@@ -278,6 +292,20 @@ def parse_hostfwd(hostfwd: str) -> list[str]:
             )
         seen[key] = rule
     return rules
+
+
+def _resolve_hostfwd_rule(rule: str) -> str:
+    """Substitute a real free port for a literal "auto" host port.
+
+    rule must already be one of parse_hostfwd()'s returned rules (so it's
+    known to match _HOSTFWD_RE). A rule with a literal host port is
+    returned unchanged.
+    """
+    match = _HOSTFWD_RE.match(rule)
+    assert match is not None  # parse_hostfwd already validated every rule
+    if match.group("hostport") != "auto":
+        return rule
+    return rule[: match.start("hostport")] + str(_free_port()) + rule[match.end("hostport") :]
 
 
 def _check_hostfwd_port_free(hostfwd_match: re.Match[str]) -> None:
@@ -973,12 +1001,17 @@ def boot(
         for rule in hostfwd_rules:
             match = _HOSTFWD_RE.match(rule)
             assert match is not None  # parse_hostfwd already validated every rule
-            _check_hostfwd_port_free(match)
+            if match.group("hostport") != "auto":
+                _check_hostfwd_port_free(match)
 
         last_error: RuntimeError | None = None
         for _attempt in range(_MAX_PORT_CONFLICT_RETRIES):
             port = _free_port()
             serial_port = _free_port()
+            # Resolved fresh every attempt, same as port/serial_port above -
+            # an "auto" rule gets its own newly-bound-then-released free port
+            # each retry rather than reusing one from a failed attempt.
+            resolved_hostfwd_rules = [_resolve_hostfwd_rule(rule) for rule in hostfwd_rules]
             workdir = tempfile.mkdtemp(prefix=f"qemu-mcp-{name}-")
             serial_path = os.path.join(workdir, "serial.log")
             qemu_log = os.path.join(workdir, "qemu.log")
@@ -1014,8 +1047,8 @@ def boot(
                 args += ["-no-reboot"]
             if no_shutdown:
                 args += ["-no-shutdown"]
-            if hostfwd_rules:
-                hostfwd_opts = ",".join(f"hostfwd={rule}" for rule in hostfwd_rules)
+            if resolved_hostfwd_rules:
+                hostfwd_opts = ",".join(f"hostfwd={rule}" for rule in resolved_hostfwd_rules)
                 args += [
                     "-netdev", f"user,id={_HOSTFWD_NETDEV_ID},{hostfwd_opts}",
                     "-device", f"{_HOSTFWD_NIC_MODEL},netdev={_HOSTFWD_NETDEV_ID}",
@@ -1063,11 +1096,17 @@ def boot(
                 shutil.rmtree(workdir, ignore_errors=True)
                 raise
             else:
+                # Reports the resolved rules (real port numbers substituted for
+                # any "auto") rather than echoing the caller's own hostfwd
+                # string verbatim - a caller that asked for "auto" needs to see
+                # which port was actually picked, in qemu_boot's confirmation
+                # message and qemu_list, not the literal word "auto" back.
+                resolved_hostfwd = ",".join(resolved_hostfwd_rules) if resolved_hostfwd_rules else None
                 vm = VM(
                     name=name, proc=proc, qmp=qmp, workdir=workdir,
                     serial_path=serial_path, serial_console=SerialConsole(serial_port),
                     qemu_log=qemu_log, cmdline=args, arch=arch, machine=machine,
-                    hostfwd=hostfwd, max_runtime_s=max_runtime_s,
+                    hostfwd=resolved_hostfwd, max_runtime_s=max_runtime_s,
                 )
                 with _vms_lock:
                     _vms[name] = vm

@@ -100,6 +100,12 @@ was tested, what still needs a real QEMU boot) behind each entry.
   `qemu_stop` that would otherwise keep its QEMU process, QMP/serial
   ports, and workdir alive forever; `qemu_stop` before the deadline cancels
   it. Remaining time shown per-VM in `qemu_list` as `auto-stops in Ns`.
+- `qemu_boot`'s `hostfwd` rules accept the literal host port `"auto"` (e.g.
+  `"tcp::auto-:22"`) as sugar for "pick a free port the same way qemu_boot
+  already does for the QMP/serial ports" — useful when the caller doesn't
+  care which host port is used, just that it's free. The port actually
+  chosen is reported back in `qemu_boot`'s return value and `qemu_list`'s
+  `hostfwd=` note instead of the literal word `auto`.
 
 ### Changed
 - `qemu_wait_serial` now searches only output after the previous successful wait's match

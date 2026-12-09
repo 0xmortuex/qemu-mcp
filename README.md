@@ -222,6 +222,16 @@ qemu_boot(name="k", disk="build/linux.qcow2", hostfwd="tcp::2222-:22,tcp::8080-:
 # host:2222 -> guest:22 (ssh), host:8080 -> guest:80 (http)
 ```
 
+A rule's host port may also be the literal `auto` to have `qemu_boot` pick a
+free port itself (the same way it already does for the QMP/serial ports),
+useful when you don't care which host port is used, just that it's free:
+
+```
+qemu_boot(name="k", disk="build/linux.qcow2", hostfwd="tcp::auto-:22")
+# qemu_boot's return value and qemu_list's hostfwd= note report the port
+# actually chosen, e.g. "hostfwd=tcp::54321-:22", not the literal "auto"
+```
+
 ### Freezing on a crash
 
 Without `-no-reboot`/`-no-shutdown`, a guest kernel panic (triple fault, or

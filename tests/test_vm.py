@@ -781,6 +781,27 @@ def test_parse_hostfwd_accepts_the_boundary_guest_port_65535():
     assert vm.parse_hostfwd("tcp::2222-:65535") == ["tcp::2222-:65535"]
 
 
+def test_parse_hostfwd_accepts_a_literal_auto_host_port():
+    # "auto" is sugar resolved later by vm.boot() (via _resolve_hostfwd_rule)
+    # - parse_hostfwd itself just accepts it as a valid hostport spelling
+    # and passes it through unresolved.
+    assert vm.parse_hostfwd("tcp::auto-:22") == ["tcp::auto-:22"]
+
+
+def test_parse_hostfwd_allows_multiple_auto_rules_without_a_duplicate_error():
+    # Two literal "auto" rules aren't a real collision - each resolves to
+    # its own free port - unlike two rules naming the same literal port.
+    assert vm.parse_hostfwd("tcp::auto-:22,tcp::auto-:80") == ["tcp::auto-:22", "tcp::auto-:80"]
+
+
+def test_parse_hostfwd_still_validates_guest_port_for_an_auto_rule():
+    try:
+        vm.parse_hostfwd("tcp::auto-:99999")
+        assert False, "expected ValueError"
+    except ValueError as e:
+        assert "99999" in str(e)
+
+
 def test_parse_hostfwd_rejects_a_bracketed_ipv6_host_address():
     # QEMU's own hostfwd= rule parser (net/slirp.c's slirp_hostfwd()) only
     # ever calls inet_aton() on the host/guest address - confirmed directly
@@ -887,6 +908,29 @@ def test_check_hostfwd_port_free_rejects_udp_port_in_use():
             assert False, "expected ValueError"
         except ValueError as e:
             assert str(port) in str(e)
+
+
+def test_resolve_hostfwd_rule_leaves_a_literal_port_unchanged():
+    assert vm._resolve_hostfwd_rule("tcp::2222-:22") == "tcp::2222-:22"
+
+
+def test_resolve_hostfwd_rule_substitutes_a_real_port_for_auto():
+    resolved = vm._resolve_hostfwd_rule("tcp::auto-:22")
+    assert resolved != "tcp::auto-:22"
+    match = vm._HOSTFWD_RE.match(resolved)
+    assert match is not None
+    assert match.group("hostport").isdigit()
+    assert match.group("guestport") == "22"
+    # the resolved port must itself be free right after resolution - same
+    # confirmation _free_port()'s own callers already rely on.
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", int(match.group("hostport"))))
+
+
+def test_resolve_hostfwd_rule_gives_each_auto_rule_a_different_port():
+    rules = ["tcp::auto-:22", "tcp::auto-:80"]
+    resolved = [vm._resolve_hostfwd_rule(r) for r in rules]
+    assert resolved[0] != resolved[1]
 
 
 def test_boot_rejects_hostfwd_port_collision_without_creating_a_workdir(monkeypatch, tmp_path):
@@ -3256,6 +3300,63 @@ def test_boot_passes_multiple_hostfwd_rules_onto_one_netdev(tmp_path, monkeypatc
             shutil.rmtree(booted.workdir, ignore_errors=True)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="fake binary is a POSIX shell script")
+def test_boot_resolves_an_auto_hostfwd_host_port(tmp_path, monkeypatch):
+    _make_fake_qemu_script(tmp_path, "exit 0")
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ.get("PATH", ""))
+    _RecordingQMPClient.calls = []
+    monkeypatch.setattr(vm, "QMPClient", _RecordingQMPClient)
+    iso = tmp_path / "fake.iso"
+    iso.write_bytes(b"")
+
+    try:
+        booted = vm.boot(
+            name="boot-with-auto-hostfwd", arch="x86_64", memory_mb=64,
+            iso=str(iso), kernel=None, append=None, initrd=None,
+            disk=None, extra_args=None, hostfwd="tcp::auto-:22",
+        )
+        assert "-netdev" in booted.cmdline
+        netdev_value = booted.cmdline[booted.cmdline.index("-netdev") + 1]
+        assert "hostfwd=tcp::auto-:22" not in netdev_value
+        match = re.search(r"hostfwd=tcp::(\d+)-:22", netdev_value)
+        assert match is not None, netdev_value
+        # the resolved port also reaches the VM's reported hostfwd, used by
+        # qemu_boot's own confirmation message and qemu_list - not the
+        # literal "auto" the caller passed in.
+        assert booted.hostfwd == f"tcp::{match.group(1)}-:22"
+    finally:
+        booted = vm._vms.pop("boot-with-auto-hostfwd", None)
+        if booted is not None:
+            booted.proc.wait(timeout=3)
+            shutil.rmtree(booted.workdir, ignore_errors=True)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fake binary is a POSIX shell script")
+def test_boot_resolves_each_auto_hostfwd_rule_to_a_different_port(tmp_path, monkeypatch):
+    _make_fake_qemu_script(tmp_path, "exit 0")
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ.get("PATH", ""))
+    _RecordingQMPClient.calls = []
+    monkeypatch.setattr(vm, "QMPClient", _RecordingQMPClient)
+    iso = tmp_path / "fake.iso"
+    iso.write_bytes(b"")
+
+    try:
+        booted = vm.boot(
+            name="boot-with-two-auto-hostfwd", arch="x86_64", memory_mb=64,
+            iso=str(iso), kernel=None, append=None, initrd=None,
+            disk=None, extra_args=None, hostfwd="tcp::auto-:22,tcp::auto-:80",
+        )
+        netdev_value = booted.cmdline[booted.cmdline.index("-netdev") + 1]
+        ports = re.findall(r"hostfwd=tcp::(\d+)-:(?:22|80)", netdev_value)
+        assert len(ports) == 2
+        assert ports[0] != ports[1]
+    finally:
+        booted = vm._vms.pop("boot-with-two-auto-hostfwd", None)
+        if booted is not None:
+            booted.proc.wait(timeout=3)
+            shutil.rmtree(booted.workdir, ignore_errors=True)
+
+
 def test_boot_checks_port_free_for_every_hostfwd_rule_not_just_the_first(monkeypatch, tmp_path):
     monkeypatch.setattr(vm, "find_qemu", lambda arch: "/nonexistent/qemu-system-x86_64")
     created = _track_mkdtemp(monkeypatch)
@@ -3275,6 +3376,36 @@ def test_boot_checks_port_free_for_every_hostfwd_rule_not_just_the_first(monkeyp
             assert False, "expected ValueError"
         except ValueError as e:
             assert str(port) in str(e)
+    assert created == []
+
+
+def test_boot_does_not_preflight_probe_an_auto_hostfwd_rule(monkeypatch, tmp_path):
+    # An "auto" rule has no literal port to probe pre-flight - only a
+    # literal-port rule in the same hostfwd string should reach
+    # _check_hostfwd_port_free, confirmed here by making that check always
+    # raise and seeing it fire only for the literal rule, not "auto".
+    monkeypatch.setattr(vm, "find_qemu", lambda arch: "/nonexistent/qemu-system-x86_64")
+    created = _track_mkdtemp(monkeypatch)
+    iso = tmp_path / "fake.iso"
+    iso.write_bytes(b"")
+
+    probed_ports = []
+
+    def _fake_check(match):
+        probed_ports.append(match.group("hostport"))
+        raise ValueError(f"rejected {match.group('hostport')}")
+
+    monkeypatch.setattr(vm, "_check_hostfwd_port_free", _fake_check)
+    try:
+        vm.boot(
+            name="valid-name", arch="x86_64", memory_mb=64,
+            iso=str(iso), kernel=None, append=None, initrd=None,
+            disk=None, extra_args=None, hostfwd="tcp::auto-:22,tcp::2222-:80",
+        )
+        assert False, "expected ValueError"
+    except ValueError as e:
+        assert "2222" in str(e)
+    assert probed_ports == ["2222"]
     assert created == []
 
 
