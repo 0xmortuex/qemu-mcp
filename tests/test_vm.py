@@ -658,6 +658,43 @@ def test_boot_rejects_non_positive_max_runtime_s(max_runtime_s):
         assert repr(max_runtime_s) in str(e)
 
 
+@pytest.mark.parametrize("vnc_display", [-1, -30, 59636])
+def test_boot_rejects_out_of_range_vnc_display(vnc_display):
+    try:
+        vm.boot(
+            name="valid-name", arch="x86_64", memory_mb=64,
+            iso="whatever", kernel=None, append=None, initrd=None,
+            disk=None, extra_args=None,
+            vnc_display=vnc_display,
+        )
+        assert False, "expected ValueError"
+    except ValueError as e:
+        assert repr(vnc_display) in str(e)
+
+
+def test_boot_accepts_the_boundary_vnc_display_59635(monkeypatch, tmp_path):
+    # 5900 + 59635 == 65535, the top of the valid TCP port range - must not
+    # be rejected by the range check itself (a free-port probe on a real
+    # port that high may still fail for unrelated reasons on some hosts,
+    # so this only confirms the ValueError's wording doesn't fire, not that
+    # boot() fully succeeds).
+    monkeypatch.setattr(vm, "find_qemu", lambda arch: "/nonexistent/qemu-system-x86_64")
+    iso = tmp_path / "fake.iso"
+    iso.write_bytes(b"")
+    try:
+        vm.boot(
+            name="valid-name", arch="x86_64", memory_mb=64,
+            iso=str(iso), kernel=None, append=None, initrd=None,
+            disk=None, extra_args=None,
+            vnc_display=59635,
+        )
+        assert False, "expected an error locating qemu, not a vnc_display ValueError"
+    except ValueError as e:
+        assert "vnc_display" not in str(e)
+    except FileNotFoundError:
+        pass
+
+
 @pytest.mark.parametrize(
     "hostfwd", ["2222-22", "tcp:2222-22", "tcp::2222-22", "tcp::abc-:22", "::2222-", ""]
 )
@@ -910,6 +947,26 @@ def test_check_hostfwd_port_free_rejects_udp_port_in_use():
             assert str(port) in str(e)
 
 
+def test_check_vnc_display_free_passes_when_port_is_free():
+    with socket.socket() as s:
+        s.bind(("0.0.0.0", 0))
+        port = s.getsockname()[1]
+    assert port > vm._VNC_BASE_PORT  # ephemeral ports are always well above 5900
+    vm._check_vnc_display_free(port - vm._VNC_BASE_PORT)  # must not raise
+
+
+def test_check_vnc_display_free_rejects_port_in_use():
+    with socket.socket() as occupied:
+        occupied.bind(("0.0.0.0", 0))
+        port = occupied.getsockname()[1]
+        assert port > vm._VNC_BASE_PORT
+        try:
+            vm._check_vnc_display_free(port - vm._VNC_BASE_PORT)
+            assert False, "expected ValueError"
+        except ValueError as e:
+            assert str(port) in str(e)
+
+
 def test_resolve_hostfwd_rule_leaves_a_literal_port_unchanged():
     assert vm._resolve_hostfwd_rule("tcp::2222-:22") == "tcp::2222-:22"
 
@@ -1061,6 +1118,10 @@ def test_boot_does_not_create_workdir_for_bad_extra_args(monkeypatch):
         ("-device e1000,netdev=net0", {"hostfwd": "tcp::2222-:22"}),
         ("-no-reboot", {"no_reboot": True}),
         ("-no-shutdown", {"no_shutdown": True}),
+        ("-vnc :5", {"vnc_display": 5}),
+        # vnc_display=0 is falsy but still "given" - must conflict the same
+        # as any other display number, not be mistaken for "not given".
+        ("-vnc :5", {"vnc_display": 0}),
     ],
 )
 def test_boot_rejects_extra_args_that_collide_with_controlled_flags(extra_args, kwargs):
@@ -1110,6 +1171,8 @@ def test_boot_rejects_extra_args_that_collide_with_controlled_flags(extra_args, 
         # -no-reboot/-no-shutdown only conflict when their own param is True.
         ("-no-reboot", {"no_reboot": False}),
         ("-no-shutdown", {"no_shutdown": False}),
+        # -vnc only conflicts when vnc_display is actually given.
+        ("-vnc :5", {"vnc_display": None}),
     ],
 )
 def test_boot_allows_extra_args_flag_when_its_own_param_is_not_given(extra_args, kwargs):
@@ -1300,7 +1363,7 @@ class _FakeSerial:
         pass
 
 
-def _register_fake_vm(name, workdir, arch="x86_64", machine=None, hostfwd=None):
+def _register_fake_vm(name, workdir, arch="x86_64", machine=None, hostfwd=None, vnc_display=None):
     fake = vm.VM(
         name=name,
         proc=_FakeProc(),
@@ -1313,6 +1376,7 @@ def _register_fake_vm(name, workdir, arch="x86_64", machine=None, hostfwd=None):
         arch=arch,
         machine=machine,
         hostfwd=hostfwd,
+        vnc_display=vnc_display,
     )
     vm._vms[name] = fake
     return fake
@@ -1732,6 +1796,57 @@ def test_qemu_list_omits_hostfwd_note_when_unset(tmp_path):
 
     line = next(r for r in rows.splitlines() if r.startswith("list-test4:"))
     assert "hostfwd" not in line
+
+
+def test_qemu_list_reports_vnc_display(tmp_path):
+    from qemu_mcp import server
+
+    workdir = tmp_path / "qemu-mcp-list-test-vnc"
+    workdir.mkdir()
+    _register_fake_vm("list-test-vnc", workdir, vnc_display=5)
+
+    try:
+        rows = server.qemu_list()
+    finally:
+        vm._vms.pop("list-test-vnc", None)
+
+    line = next(r for r in rows.splitlines() if r.startswith("list-test-vnc:"))
+    assert "VNC on :5" in line
+
+
+def test_qemu_list_reports_vnc_display_zero(tmp_path):
+    # vnc_display=0 is falsy but a legitimate display number - must still
+    # show up, not be mistaken for "not given" the way max_runtime_note's
+    # own `if vm.max_runtime_s is not None` guard already avoids for 0.0.
+    from qemu_mcp import server
+
+    workdir = tmp_path / "qemu-mcp-list-test-vnc0"
+    workdir.mkdir()
+    _register_fake_vm("list-test-vnc0", workdir, vnc_display=0)
+
+    try:
+        rows = server.qemu_list()
+    finally:
+        vm._vms.pop("list-test-vnc0", None)
+
+    line = next(r for r in rows.splitlines() if r.startswith("list-test-vnc0:"))
+    assert "VNC on :0" in line
+
+
+def test_qemu_list_omits_vnc_note_when_unset(tmp_path):
+    from qemu_mcp import server
+
+    workdir = tmp_path / "qemu-mcp-list-test-no-vnc"
+    workdir.mkdir()
+    _register_fake_vm("list-test-no-vnc", workdir, vnc_display=None)
+
+    try:
+        rows = server.qemu_list()
+    finally:
+        vm._vms.pop("list-test-no-vnc", None)
+
+    line = next(r for r in rows.splitlines() if r.startswith("list-test-no-vnc:"))
+    assert "VNC" not in line
 
 
 def test_qemu_list_reports_max_runtime_s_remaining(tmp_path):
@@ -3431,6 +3546,80 @@ def test_boot_omits_hostfwd_flags_when_not_given(tmp_path, monkeypatch):
         if booted is not None:
             booted.proc.wait(timeout=3)
             shutil.rmtree(booted.workdir, ignore_errors=True)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fake binary is a POSIX shell script")
+def test_boot_passes_vnc_display_onto_the_qemu_command_line(tmp_path, monkeypatch):
+    _make_fake_qemu_script(tmp_path, "exit 0")
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ.get("PATH", ""))
+    _RecordingQMPClient.calls = []
+    monkeypatch.setattr(vm, "QMPClient", _RecordingQMPClient)
+    iso = tmp_path / "fake.iso"
+    iso.write_bytes(b"")
+
+    try:
+        booted = vm.boot(
+            name="boot-with-vnc", arch="x86_64", memory_mb=64,
+            iso=str(iso), kernel=None, append=None, initrd=None,
+            disk=None, extra_args=None, vnc_display=7,
+        )
+        assert "-vnc" in booted.cmdline
+        assert booted.cmdline[booted.cmdline.index("-vnc") + 1] == ":7"
+        # -vnc runs alongside -display none, not instead of it.
+        assert "-display" in booted.cmdline
+        assert booted.cmdline[booted.cmdline.index("-display") + 1] == "none"
+        assert booted.vnc_display == 7
+    finally:
+        booted = vm._vms.pop("boot-with-vnc", None)
+        if booted is not None:
+            booted.proc.wait(timeout=3)
+            shutil.rmtree(booted.workdir, ignore_errors=True)
+
+
+def test_boot_omits_vnc_flag_when_not_given(tmp_path, monkeypatch):
+    _make_fake_qemu_script(tmp_path, "exit 0")
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ.get("PATH", ""))
+    _RecordingQMPClient.calls = []
+    monkeypatch.setattr(vm, "QMPClient", _RecordingQMPClient)
+    iso = tmp_path / "fake.iso"
+    iso.write_bytes(b"")
+
+    try:
+        booted = vm.boot(
+            name="boot-without-vnc", arch="x86_64", memory_mb=64,
+            iso=str(iso), kernel=None, append=None, initrd=None,
+            disk=None, extra_args=None,
+        )
+        assert "-vnc" not in booted.cmdline
+        assert booted.vnc_display is None
+    finally:
+        booted = vm._vms.pop("boot-without-vnc", None)
+        if booted is not None:
+            booted.proc.wait(timeout=3)
+            shutil.rmtree(booted.workdir, ignore_errors=True)
+
+
+def test_boot_checks_vnc_display_port_free(monkeypatch, tmp_path):
+    monkeypatch.setattr(vm, "find_qemu", lambda arch: "/nonexistent/qemu-system-x86_64")
+    created = _track_mkdtemp(monkeypatch)
+    iso = tmp_path / "fake.iso"
+    iso.write_bytes(b"")
+
+    with socket.socket() as occupied:
+        occupied.bind(("0.0.0.0", 0))
+        port = occupied.getsockname()[1]
+        assert port > vm._VNC_BASE_PORT
+        try:
+            vm.boot(
+                name="valid-name", arch="x86_64", memory_mb=64,
+                iso=str(iso), kernel=None, append=None, initrd=None,
+                disk=None, extra_args=None,
+                vnc_display=port - vm._VNC_BASE_PORT,
+            )
+            assert False, "expected ValueError"
+        except ValueError as e:
+            assert str(port) in str(e)
+    assert created == []
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="fake binary is a POSIX shell script")

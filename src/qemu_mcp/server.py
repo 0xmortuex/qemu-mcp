@@ -102,6 +102,7 @@ def qemu_boot(
     qmp_connect_timeout_s: float = 20.0,
     qmp_read_timeout_s: float = 15.0,
     max_runtime_s: float | None = None,
+    vnc_display: int | None = None,
 ) -> str:
     """Boot a QEMU VM headless and register it under `name`.
 
@@ -217,6 +218,18 @@ def qemu_boot(
     process, QMP/serial ports, and workdir alive forever. Calling qemu_stop
     yourself before the deadline cancels it. Must be positive when given.
     The VM keeps running until qemu_stop; serial output is captured continuously.
+    vnc_display, if given, adds QEMU's "-vnc :<n>" so a human (or another
+    tool) can watch the guest live over VNC instead of polling qemu_screenshot/
+    qemu_wait_screen's one-shot dumps - connect a VNC client to this host on
+    TCP port 5900+vnc_display (e.g. vnc_display=5 -> port 5905). This runs
+    alongside the headless "-display none" qemu_boot always sets, not instead
+    of it - QEMU treats "-vnc" as an independent remote-display backend, so
+    both are active at once. Must be a non-negative integer, with
+    5900+vnc_display <= 65535. Like hostfwd's host port, vnc_display is
+    probed pre-flight (a bind attempt on its TCP port) so a collision - two
+    VMs sharing a display number, or an unrelated VNC server already bound
+    to it - raises a clear ValueError instead of QEMU's own confusing
+    bind-failure output.
     """
     vm = vmmod.boot(
         name, arch, memory_mb, iso, kernel, append, initrd, disk, extra_args, machine, smp,
@@ -224,7 +237,7 @@ def qemu_boot(
         smp_maxcpus=smp_maxcpus, accel=accel, cpu=cpu, hostfwd=hostfwd,
         no_reboot=no_reboot, no_shutdown=no_shutdown,
         qmp_connect_timeout_s=qmp_connect_timeout_s, qmp_read_timeout_s=qmp_read_timeout_s,
-        max_runtime_s=max_runtime_s,
+        max_runtime_s=max_runtime_s, vnc_display=vnc_display,
     )
     machine_note = f", -M {machine}" if machine else ""
     smp_bits = [str(smp)] if smp else []
@@ -239,10 +252,15 @@ def qemu_boot(
     no_reboot_note = ", -no-reboot" if no_reboot else ""
     no_shutdown_note = ", -no-shutdown" if no_shutdown else ""
     max_runtime_note = f", auto-stops in {max_runtime_s:g}s" if max_runtime_s else ""
+    # 5900 here matches vm.py's own _VNC_BASE_PORT (QEMU's "-vnc :N" -> TCP
+    # port 5900+N convention) - not imported since it's that module's
+    # private constant, same as every other note above building its string
+    # from this function's own params rather than reaching into vm.py state.
+    vnc_note = f", VNC on :{vnc_display} (port {5900 + vnc_display})" if vnc_display is not None else ""
     return (
         f"VM {name!r} booted (pid {vm.proc.pid}, {arch}, {memory_mb} MB"
         f"{machine_note}{smp_note}{accel_note}{cpu_note}{hostfwd_note}"
-        f"{no_reboot_note}{no_shutdown_note}{max_runtime_note}).\n"
+        f"{no_reboot_note}{no_shutdown_note}{max_runtime_note}{vnc_note}).\n"
         f"Serial log: {vm.serial_path}\n"
         f"Next: qemu_wait_serial for a boot marker, or qemu_screenshot to see the display."
     )
@@ -802,7 +820,7 @@ def qemu_list() -> str:
     falls back to plain "running" rather than failing the whole listing.
     A VM booted with max_runtime_s shows "auto-stops in Ns" (clamped at 0,
     for the brief window between the deadline passing and the timer
-    actually reaping it).
+    actually reaping it). A VM booted with vnc_display shows "VNC on :<n>".
     """
     vms = vmmod.list_vms()
     if not vms:
@@ -825,8 +843,10 @@ def qemu_list() -> str:
         if vm.max_runtime_s is not None:
             remaining = max(0, int(vm.started_at + vm.max_runtime_s - time.monotonic()))
             max_runtime_note = f", auto-stops in {remaining}s"
+        vnc_note = f", VNC on :{vm.vnc_display}" if vm.vnc_display is not None else ""
         rows.append(
-            f"{vm.name}: {state}, {vm.arch}{machine_note}{hostfwd_note}{max_runtime_note}, "
+            f"{vm.name}: {state}, {vm.arch}{machine_note}{hostfwd_note}{max_runtime_note}"
+            f"{vnc_note}, "
             f"pid {vm.proc.pid}, "
             f"up {int(time.monotonic() - vm.started_at)}s, "
             f"serial {os.path.getsize(vm.serial_path) if os.path.isfile(vm.serial_path) else 0} bytes"

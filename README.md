@@ -32,7 +32,7 @@ The existing ones assume a *full, running guest OS* — they exec commands over 
 
 | Tool | What it does |
 |------|--------------|
-| `qemu_boot` | Boot a VM headless from `iso`, `kernel` (+`append`/`initrd`), and/or `disk`. Any arch QEMU supports (`x86_64`, `i386`, `aarch64`, `riscv64`…), an optional `machine` (QEMU `-M`, required on some archs), an optional `smp` (QEMU `-smp`, number of virtual CPUs, for testing SMP-aware guest code) plus optional `smp_cores`/`smp_threads`/`smp_sockets`/`smp_maxcpus` (QEMU `-smp` topology qualifiers `cores=`/`threads=`/`sockets=`/`maxcpus=` combined onto the same flag, for shaping a guest's CPU topology rather than just its total count), an optional `accel` (QEMU `-accel`, e.g. `"kvm:tcg"`/`"hvf:tcg"`/`"whpx:tcg"`, to opt into hardware acceleration), an optional `cpu` (QEMU `-cpu`, e.g. `"qemu64,+avx"`/`"max"`/`"host"`, to select or customize the emulated CPU model for testing a specific feature set), an optional `hostfwd` (QEMU's `hostfwd` rule, e.g. `"tcp::2222-:22"`, to reach a guest service like SSH from the host without needing QEMU's own NIC/chipset flags), `no_reboot`/`no_shutdown` (QEMU's `-no-reboot`/`-no-shutdown`, to freeze the VM on a guest crash/reboot/poweroff instead of losing the crash screen to a restart or exit), an optional `max_runtime_s` (force-stop the VM that many seconds after boot — a safety net against a VM an agent forgets to `qemu_stop`), arbitrary extra QEMU args (networking, devices…), and overridable `qmp_connect_timeout_s`/`qmp_read_timeout_s` for slow hosts or long-running QMP commands |
+| `qemu_boot` | Boot a VM headless from `iso`, `kernel` (+`append`/`initrd`), and/or `disk`. Any arch QEMU supports (`x86_64`, `i386`, `aarch64`, `riscv64`…), an optional `machine` (QEMU `-M`, required on some archs), an optional `smp` (QEMU `-smp`, number of virtual CPUs, for testing SMP-aware guest code) plus optional `smp_cores`/`smp_threads`/`smp_sockets`/`smp_maxcpus` (QEMU `-smp` topology qualifiers `cores=`/`threads=`/`sockets=`/`maxcpus=` combined onto the same flag, for shaping a guest's CPU topology rather than just its total count), an optional `accel` (QEMU `-accel`, e.g. `"kvm:tcg"`/`"hvf:tcg"`/`"whpx:tcg"`, to opt into hardware acceleration), an optional `cpu` (QEMU `-cpu`, e.g. `"qemu64,+avx"`/`"max"`/`"host"`, to select or customize the emulated CPU model for testing a specific feature set), an optional `hostfwd` (QEMU's `hostfwd` rule, e.g. `"tcp::2222-:22"`, to reach a guest service like SSH from the host without needing QEMU's own NIC/chipset flags), `no_reboot`/`no_shutdown` (QEMU's `-no-reboot`/`-no-shutdown`, to freeze the VM on a guest crash/reboot/poweroff instead of losing the crash screen to a restart or exit), an optional `max_runtime_s` (force-stop the VM that many seconds after boot — a safety net against a VM an agent forgets to `qemu_stop`), an optional `vnc_display` (QEMU `-vnc :<n>`, to watch the guest live over VNC on TCP port `5900+n`, alongside the normal headless `-display none`), arbitrary extra QEMU args (networking, devices…), and overridable `qmp_connect_timeout_s`/`qmp_read_timeout_s` for slow hosts or long-running QMP commands |
 | `qemu_version` | Report the installed `qemu-system-<arch> --version` output, without booting a VM |
 | `qemu_machines` | Report `qemu-system-<arch> -M help` output: every valid `qemu_boot` `machine` value for that arch, without booting a VM |
 | `qemu_cpu_models` | Report `qemu-system-<arch> -cpu help` output: every valid `qemu_boot` `cpu` value for that arch, without booting a VM |
@@ -54,7 +54,7 @@ The existing ones assume a *full, running guest OS* — they exec commands over 
 | `qemu_inspect` | Show the exact QEMU command line used to boot the VM, plus a tail of QEMU's own stdout/stderr log (not the guest's — that's `qemu_serial`). Works after the VM has exited too |
 | `qemu_wait_serial` | Block until given text appears on serial, or timeout. Each wait only searches output after the previous match, so waiting for a prompt after a command finds the new one (`from_start=True` searches the whole log) |
 | `qemu_wait_screen` | Block until the display stops changing (for VGA-only guests with no serial output), or timeout. A blinking text cursor counts as settled (`max_changed_pixels`, default 64) |
-| `qemu_list` | All managed VMs with state, arch, machine, hostfwd, pid, uptime. A VM paused via `qemu_pause` shows as `running (paused)`; one booted with `max_runtime_s` shows `auto-stops in Ns` |
+| `qemu_list` | All managed VMs with state, arch, machine, hostfwd, pid, uptime. A VM paused via `qemu_pause` shows as `running (paused)`; one booted with `max_runtime_s` shows `auto-stops in Ns`; one booted with `vnc_display` shows `VNC on :n` |
 | `qemu_stop` | Graceful ACPI powerdown, or `force=true` to kill. `graceful_timeout_s`/`kill_timeout_s` override the default 10s/3s waits |
 | `qemu_qmp` | Run any raw QMP command on the VM |
 
@@ -258,6 +258,26 @@ qemu_boot(name="k", kernel="build/kernel.elf", max_runtime_s=300)
 ```
 
 `qemu_list` shows the remaining time as `auto-stops in Ns`.
+
+### Watching the guest live over VNC
+
+`qemu_screenshot`/`qemu_wait_screen` are one-shot PPM dumps - fine for an
+agent, but there's no way for a human sitting next to it to just watch the
+guest live. Pass `vnc_display` to add QEMU's `-vnc :<n>`, which runs
+alongside the normal headless `-display none` rather than replacing it, then
+point any VNC client at this host on TCP port `5900+n`:
+
+```
+qemu_boot(name="k", disk="build/linux.qcow2", vnc_display=1)
+# connect a VNC client to localhost:5901
+```
+
+Like `hostfwd`'s host port, `vnc_display` is probed pre-flight (a bind
+attempt on its TCP port) so a collision - two VMs sharing a display number,
+or an unrelated VNC server already bound to it - raises a clear error
+instead of QEMU's own confusing bind-failure output. There's no `auto`
+sugar for `vnc_display` the way `hostfwd`'s host port has one; pick a
+display number yourself.
 
 ## Debugging the kernel
 

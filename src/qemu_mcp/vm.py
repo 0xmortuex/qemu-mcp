@@ -180,7 +180,13 @@ _CONDITIONAL_FLAGS: dict[str, frozenset[str]] = {
     "cpu": frozenset({"-cpu"}),
     "no_reboot": frozenset({"-no-reboot"}),
     "no_shutdown": frozenset({"-no-shutdown"}),
+    "vnc_display": frozenset({"-vnc"}),
 }
+
+# QEMU's "-vnc :N" listens on TCP port 5900+N (the VNC display-number
+# convention every VNC server/client follows) - confirmed against QEMU's own
+# qemu-options.hx/vnc.c, which document display N as "TCP port 5900+N".
+_VNC_BASE_PORT = 5900
 
 _SERIAL_CHARDEV_ID = "serial0"
 _SERIAL_BACKEND = f"chardev:{_SERIAL_CHARDEV_ID}"
@@ -335,6 +341,27 @@ def _check_hostfwd_port_free(hostfwd_match: re.Match[str]) -> None:
         ) from e
 
 
+def _check_vnc_display_free(vnc_display: int) -> None:
+    """Pre-flight collision probe for qemu_boot's vnc_display, mirroring
+    _check_hostfwd_port_free above - "-vnc :N" is, like hostfwd's host port,
+    a literal value the caller picks (unlike the QMP/serial ports vm.boot()
+    allocates itself via _free_port()), so a collision (two VMs sharing a
+    display number, or some unrelated VNC server already bound to it) is
+    turned into a clear ValueError naming the port instead of QEMU's own
+    bind-failure output surfacing through the generic "QEMU exited
+    immediately" path. Probes TCP port 5900+vnc_display, the same port a
+    VNC client would connect to.
+    """
+    port = _VNC_BASE_PORT + vnc_display
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("0.0.0.0", port))
+    except OSError as e:
+        raise ValueError(
+            f"vnc_display {vnc_display} (TCP port {port}) is not available: {e}"
+        ) from e
+
+
 def _extra_args_hostfwd_conflict(extra_argv: list[str]) -> str | None:
     """Return the -netdev/-device token pair that collides with vm.boot()'s
     own hostfwd netdev (id=net0), or None if extra_argv adds none.
@@ -390,6 +417,7 @@ def _check_extra_args_conflicts(
     hostfwd: str | None,
     no_reboot: bool,
     no_shutdown: bool,
+    vnc_display: int | None,
 ) -> None:
     """Reject an extra_args token that duplicates a flag vm.boot() already sets.
 
@@ -407,6 +435,10 @@ def _check_extra_args_conflicts(
         # will be on the command line, so all five must gate the same conflict.
         "smp": smp or smp_cores or smp_threads or smp_sockets or smp_maxcpus,
         "accel": accel, "cpu": cpu, "no_reboot": no_reboot, "no_shutdown": no_shutdown,
+        # vnc_display=0 ("-vnc :0") is a legitimate display number but falsy -
+        # compared against None, not truthiness, unlike every other entry
+        # here, so it isn't mistaken for "not given".
+        "vnc_display": vnc_display is not None,
     }
     for param, flags in _CONDITIONAL_FLAGS.items():
         if given[param]:
@@ -676,6 +708,7 @@ class VM:
     arch: str
     machine: str | None = None
     hostfwd: str | None = None
+    vnc_display: int | None = None
     max_runtime_s: float | None = None
     # Background timer that force-stops this VM max_runtime_s after boot, or
     # None if max_runtime_s wasn't given. stop()/reap_dead() cancel it so an
@@ -913,6 +946,7 @@ def boot(
     qmp_connect_timeout_s: float = 20.0,
     qmp_read_timeout_s: float = 15.0,
     max_runtime_s: float | None = None,
+    vnc_display: int | None = None,
 ) -> VM:
     if not name or "/" in name or "\\" in name or name in (".", ".."):
         raise ValueError(
@@ -956,6 +990,12 @@ def boot(
         raise ValueError(
             f"invalid max_runtime_s {max_runtime_s!r}: must be a positive number of seconds"
         )
+    if vnc_display is not None and not (0 <= vnc_display <= 65535 - _VNC_BASE_PORT):
+        raise ValueError(
+            f"invalid vnc_display {vnc_display!r}: must be a non-negative integer with "
+            f"{_VNC_BASE_PORT} + vnc_display <= 65535 (QEMU's \"-vnc :N\" listens on "
+            f"TCP port {_VNC_BASE_PORT}+N)"
+        )
     extra_argv: list[str] = []
     if extra_args:
         try:
@@ -967,6 +1007,7 @@ def boot(
         initrd=initrd, disk=disk, smp=smp, smp_cores=smp_cores, smp_threads=smp_threads,
         smp_sockets=smp_sockets, smp_maxcpus=smp_maxcpus, accel=accel, cpu=cpu,
         hostfwd=hostfwd, no_reboot=no_reboot, no_shutdown=no_shutdown,
+        vnc_display=vnc_display,
     )
 
     # Same -drive scan _running_vm_using_disk() does on a registered VM's
@@ -1003,6 +1044,8 @@ def boot(
             assert match is not None  # parse_hostfwd already validated every rule
             if match.group("hostport") != "auto":
                 _check_hostfwd_port_free(match)
+        if vnc_display is not None:
+            _check_vnc_display_free(vnc_display)
 
         last_error: RuntimeError | None = None
         for _attempt in range(_MAX_PORT_CONFLICT_RETRIES):
@@ -1026,6 +1069,14 @@ def boot(
             ]
             if machine:
                 args += ["-M", machine]
+            if vnc_display is not None:
+                # Independent of "-display none" above, not a replacement for
+                # it - confirmed against QEMU's own system/vl.c: "-vnc" has
+                # its own case in the option-parsing switch (vnc_parse() +
+                # display_remote++), entirely separate from the -display
+                # option's own parse_display()/dpy state, so the two coexist
+                # rather than one overriding the other.
+                args += ["-vnc", f":{vnc_display}"]
             smp_parts = []
             if smp:
                 smp_parts.append(str(smp))
@@ -1106,7 +1157,8 @@ def boot(
                     name=name, proc=proc, qmp=qmp, workdir=workdir,
                     serial_path=serial_path, serial_console=SerialConsole(serial_port),
                     qemu_log=qemu_log, cmdline=args, arch=arch, machine=machine,
-                    hostfwd=resolved_hostfwd, max_runtime_s=max_runtime_s,
+                    hostfwd=resolved_hostfwd, vnc_display=vnc_display,
+                    max_runtime_s=max_runtime_s,
                 )
                 with _vms_lock:
                     _vms[name] = vm

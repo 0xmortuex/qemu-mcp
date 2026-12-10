@@ -106,6 +106,12 @@ was tested, what still needs a real QEMU boot) behind each entry.
   care which host port is used, just that it's free. The port actually
   chosen is reported back in `qemu_boot`'s return value and `qemu_list`'s
   `hostfwd=` note instead of the literal word `auto`.
+- `vnc_display` parameter on `qemu_boot` — adds QEMU's `-vnc :<n>` so a human
+  can watch the guest live over VNC (TCP port `5900+n`) instead of polling
+  `qemu_screenshot`/`qemu_wait_screen`'s one-shot dumps. Runs alongside the
+  existing headless `-display none`, not instead of it. Like `hostfwd`'s
+  host port, probed pre-flight for a collision; shown per-VM in `qemu_list`
+  as `VNC on :n`.
 
 ### Changed
 - `qemu_wait_serial` now searches only output after the previous successful wait's match
