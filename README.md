@@ -68,6 +68,15 @@ that exited on their own, deleting their serial logs; read a crashed guest's out
 `qemu_serial` first. `qemu_boot` and `qemu_qmp` are open-world: `extra_args` and raw QMP
 can reach anything QEMU can.
 
+## Resources
+
+Besides tools, this server exposes one read-only MCP resource for a client that can fetch
+resources directly, without a tool-call round trip:
+
+| Resource | What it is |
+|----------|------------|
+| `serial://<vm-name>` | The full COM1 serial console log for the named VM — the same data `qemu_serial` reads, as plain text. Works after the VM has exited too. |
+
 ## Install
 
 Requirements: Python 3.10+, and [QEMU](https://www.qemu.org/download/) on your PATH (on Windows, `C:\Program Files\qemu` is found automatically, or set `QEMU_DIR`).

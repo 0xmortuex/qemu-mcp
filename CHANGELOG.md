@@ -112,6 +112,9 @@ was tested, what still needs a real QEMU boot) behind each entry.
   existing headless `-display none`, not instead of it. Like `hostfwd`'s
   host port, probed pre-flight for a collision; shown per-VM in `qemu_list`
   as `VNC on :n`.
+- `serial://<vm-name>` — a read-only MCP resource exposing a VM's full COM1
+  serial console log (the same data `qemu_serial` reads) for a client that
+  can fetch resources directly, without a tool-call round trip.
 
 ### Changed
 - `qemu_wait_serial` now searches only output after the previous successful wait's match

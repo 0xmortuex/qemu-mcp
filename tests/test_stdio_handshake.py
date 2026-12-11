@@ -54,6 +54,9 @@ async def test_stdio_handshake_lists_expected_tools():
             f"missing: {EXPECTED_TOOLS - names}, unexpected: {names - EXPECTED_TOOLS}"
         )
 
+        templates = await session.list_resource_templates()
+        assert {t.uri_template for t in templates.resource_templates} == {"serial://{name}"}
+
 
 @pytest.fixture
 def anyio_backend():

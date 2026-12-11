@@ -2806,6 +2806,66 @@ def test_qemu_serial_reads_the_tail_after_the_vm_has_exited(tmp_path):
     assert "line two" in out
 
 
+def test_serial_resource_reads_full_output_for_a_running_vm(tmp_path):
+    from qemu_mcp import server
+
+    workdir = tmp_path / "qemu-mcp-serial-resource-running"
+    workdir.mkdir()
+    (workdir / "serial.log").write_text("boot line\nlogin: ")
+    fake = _register_fake_vm("serial-resource-running", workdir)
+    fake.proc = _RunningFakeProc()
+
+    try:
+        out = server.serial_resource(name="serial-resource-running")
+    finally:
+        vm._vms.pop("serial-resource-running", None)
+
+    assert out == "boot line\nlogin: "
+
+
+def test_serial_resource_reports_exited_vm(tmp_path):
+    from qemu_mcp import server
+
+    workdir = tmp_path / "qemu-mcp-serial-resource-exited"
+    workdir.mkdir()
+    (workdir / "serial.log").write_text("line one\nline two\n")
+    _register_fake_vm("serial-resource-exited", workdir)
+
+    try:
+        out = server.serial_resource(name="serial-resource-exited")
+    finally:
+        vm._vms.pop("serial-resource-exited", None)
+
+    assert "VM exited, code 0" in out
+    assert "line one" in out
+    assert "line two" in out
+
+
+def test_serial_resource_reports_no_output_yet(tmp_path):
+    from qemu_mcp import server
+
+    workdir = tmp_path / "qemu-mcp-serial-resource-empty"
+    workdir.mkdir()
+    fake = _register_fake_vm("serial-resource-empty", workdir)
+    fake.proc = _RunningFakeProc()
+
+    try:
+        out = server.serial_resource(name="serial-resource-empty")
+    finally:
+        vm._vms.pop("serial-resource-empty", None)
+
+    assert out == "(no serial output yet)"
+
+
+def test_serial_resource_raises_resource_not_found_for_unknown_vm():
+    from mcp.server.mcpserver.exceptions import ResourceNotFoundError
+
+    from qemu_mcp import server
+
+    with pytest.raises(ResourceNotFoundError, match="no VM named 'no-such-vm'"):
+        server.serial_resource(name="no-such-vm")
+
+
 def _make_fake_qemu_script(directory, body):
     """A fake qemu-system-x86_64 that runs `body` instead of real QEMU."""
     name = "qemu-system-x86_64"

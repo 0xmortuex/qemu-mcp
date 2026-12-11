@@ -13,7 +13,7 @@ from collections.abc import Callable
 from typing import Any, TypeVar
 
 from mcp.server.mcpserver import Image, MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ResourceNotFoundError, ToolError
 from mcp.types import ToolAnnotations
 
 from . import keys as keymod
@@ -892,6 +892,27 @@ def qemu_qmp(name: str, command: str, arguments: dict[str, Any] | None = None) -
     with vmmod.in_use(name):
         result = vm.qmp.command(command, **(arguments or {}))
     return json.dumps(result, indent=2, default=str)
+
+
+@mcp.resource(
+    "serial://{name}",
+    name="VM serial console",
+    description=(
+        "Full COM1 serial console log for a VM - the same data qemu_serial "
+        "reads - as a plain-text MCP resource a client can fetch directly "
+        "without a tool-call round trip. Works after the VM has exited too, "
+        "same as qemu_serial."
+    ),
+    mime_type="text/plain",
+)
+def serial_resource(name: str) -> str:
+    """Resource handler for serial://{name}. See qemu_serial for the tool form."""
+    try:
+        vm = vmmod.get_vm_any(name)
+    except KeyError as e:
+        raise ResourceNotFoundError(str(e.args[0]) if e.args else str(e)) from e
+    note = f"(VM exited, code {vm.proc.returncode})\n" if not vm.running else ""
+    return note + (vm.serial_text() or "(no serial output yet)")
 
 
 def main() -> None:
