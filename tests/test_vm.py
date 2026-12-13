@@ -2866,6 +2866,89 @@ def test_serial_resource_raises_resource_not_found_for_unknown_vm():
         server.serial_resource(name="no-such-vm")
 
 
+def test_screenshot_resource_returns_png_bytes_for_a_running_vm(tmp_path):
+    from qemu_mcp import server
+
+    workdir = tmp_path / "qemu-mcp-screenshot-resource-running"
+    workdir.mkdir()
+    fake = _register_fake_vm("screenshot-resource-running", workdir)
+    fake.proc = _RunningFakeProc()
+    fake.qmp = _ScreendumpQMP(_ONE_PIXEL_PPM)
+
+    try:
+        out = server.screenshot_resource(name="screenshot-resource-running")
+        assert out[:8] == b"\x89PNG\r\n\x1a\n"
+        assert list(workdir.glob("*.ppm")) == []
+    finally:
+        vm._vms.pop("screenshot-resource-running", None)
+
+
+def test_screenshot_resource_raises_resource_error_for_exited_vm(tmp_path):
+    from mcp.server.mcpserver.exceptions import ResourceError
+
+    from qemu_mcp import server
+
+    workdir = tmp_path / "qemu-mcp-screenshot-resource-exited"
+    workdir.mkdir()
+    _register_fake_vm("screenshot-resource-exited", workdir)
+
+    try:
+        with pytest.raises(ResourceError, match="has exited"):
+            server.screenshot_resource(name="screenshot-resource-exited")
+    finally:
+        vm._vms.pop("screenshot-resource-exited", None)
+
+
+def test_screenshot_resource_raises_resource_not_found_for_unknown_vm():
+    from mcp.server.mcpserver.exceptions import ResourceNotFoundError
+
+    from qemu_mcp import server
+
+    with pytest.raises(ResourceNotFoundError, match="no VM named 'no-such-vm'"):
+        server.screenshot_resource(name="no-such-vm")
+
+
+def test_screenshot_resource_marks_the_vm_in_use_while_it_runs(tmp_path):
+    from qemu_mcp import server
+
+    workdir = tmp_path / "qemu-mcp-screenshot-resource-inuse"
+    workdir.mkdir()
+    fake = _register_fake_vm("screenshot-resource-inuse", workdir)
+    fake.proc = _RunningFakeProc()
+    fake.qmp = _AssertsInUseQMP("screenshot-resource-inuse", _ONE_PIXEL_PPM)
+
+    try:
+        server.screenshot_resource(name="screenshot-resource-inuse")
+        assert fake.qmp.observed_in_use == 1
+        assert "screenshot-resource-inuse" not in vm._in_use, (
+            "must be released again once the call returns"
+        )
+    finally:
+        vm._vms.pop("screenshot-resource-inuse", None)
+
+
+def test_screenshot_resource_raises_resource_error_if_screendump_never_writes(
+    tmp_path, monkeypatch
+):
+    from mcp.server.mcpserver.exceptions import ResourceError
+
+    from qemu_mcp import server
+
+    workdir = tmp_path / "qemu-mcp-screenshot-resource-stuck"
+    workdir.mkdir()
+    fake = _register_fake_vm("screenshot-resource-stuck", workdir)
+    fake.proc = _RunningFakeProc()
+    fake.qmp = _StuckScreendumpQMP()
+    monkeypatch.setattr(server.time, "sleep", lambda s: None)
+
+    try:
+        with pytest.raises(ResourceError, match="produced no data"):
+            server.screenshot_resource(name="screenshot-resource-stuck")
+        assert list(workdir.glob("*.ppm")) == [], "the empty tempfile must still be cleaned up"
+    finally:
+        vm._vms.pop("screenshot-resource-stuck", None)
+
+
 def _make_fake_qemu_script(directory, body):
     """A fake qemu-system-x86_64 that runs `body` instead of real QEMU."""
     name = "qemu-system-x86_64"

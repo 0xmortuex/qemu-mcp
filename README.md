@@ -70,12 +70,13 @@ can reach anything QEMU can.
 
 ## Resources
 
-Besides tools, this server exposes one read-only MCP resource for a client that can fetch
+Besides tools, this server exposes two read-only MCP resources for a client that can fetch
 resources directly, without a tool-call round trip:
 
 | Resource | What it is |
 |----------|------------|
 | `serial://<vm-name>` | The full COM1 serial console log for the named VM — the same data `qemu_serial` reads, as plain text. Works after the VM has exited too. |
+| `screenshot://<vm-name>` | The VM's display as a PNG image — the same data `qemu_screenshot` captures, as a binary resource. Unlike `serial://`, this needs a live QMP connection, so it only works while the VM is running. |
 
 ## Install
 

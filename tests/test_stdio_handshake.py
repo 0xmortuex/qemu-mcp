@@ -55,7 +55,10 @@ async def test_stdio_handshake_lists_expected_tools():
         )
 
         templates = await session.list_resource_templates()
-        assert {t.uri_template for t in templates.resource_templates} == {"serial://{name}"}
+        assert {t.uri_template for t in templates.resource_templates} == {
+            "serial://{name}",
+            "screenshot://{name}",
+        }
 
 
 @pytest.fixture

@@ -13,7 +13,7 @@ from collections.abc import Callable
 from typing import Any, TypeVar
 
 from mcp.server.mcpserver import Image, MCPServer
-from mcp.server.mcpserver.exceptions import ResourceNotFoundError, ToolError
+from mcp.server.mcpserver.exceptions import ResourceError, ResourceNotFoundError, ToolError
 from mcp.types import ToolAnnotations
 
 from . import keys as keymod
@@ -913,6 +913,58 @@ def serial_resource(name: str) -> str:
         raise ResourceNotFoundError(str(e.args[0]) if e.args else str(e)) from e
     note = f"(VM exited, code {vm.proc.returncode})\n" if not vm.running else ""
     return note + (vm.serial_text() or "(no serial output yet)")
+
+
+@mcp.resource(
+    "screenshot://{name}",
+    name="VM display screenshot",
+    description=(
+        "The VM's display as a PNG image - the same data qemu_screenshot "
+        "captures, as a binary MCP resource a client can fetch directly "
+        "without a tool-call round trip. Unlike serial://{name}, this needs "
+        "a live QMP connection, so it only works while the VM is running."
+    ),
+    mime_type="image/png",
+)
+def screenshot_resource(name: str) -> bytes:
+    """Resource handler for screenshot://{name}. See qemu_screenshot for the tool form."""
+    from PIL import Image as PILImage
+
+    try:
+        vm = vmmod.get_vm_any(name)
+    except KeyError as e:
+        raise ResourceNotFoundError(str(e.args[0]) if e.args else str(e)) from e
+    if not vm.running:
+        raise ResourceError(
+            f"VM {name!r} has exited (code {vm.proc.returncode}) - a screenshot "
+            "needs a live QMP connection, unlike serial://{name}"
+        )
+    with vmmod.in_use(name):
+        fd, ppm = tempfile.mkstemp(suffix=".ppm", dir=vm.workdir)
+        os.close(fd)
+        try:
+            vm.qmp.command("screendump", filename=ppm)
+            try:
+                _await_screendump_write(ppm, vm, name)
+            except RuntimeError as e:
+                raise ResourceError(str(e)) from e
+            if not vm.running:
+                raise ResourceError(
+                    f"VM {name!r} exited while taking a screenshot "
+                    f"(code {vm.proc.returncode})"
+                )
+            with PILImage.open(ppm) as im:
+                buf = io.BytesIO()
+                im.save(buf, format="PNG")
+            return buf.getvalue()
+        finally:
+            # Same best-effort tolerance as qemu_screenshot's matching finally:
+            # vmmod.in_use above makes qemu_stop wait for this block, but that
+            # wait is bounded, so don't mask the real result if it's already gone.
+            try:
+                os.remove(ppm)
+            except OSError:
+                pass
 
 
 def main() -> None:

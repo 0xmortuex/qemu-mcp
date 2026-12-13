@@ -115,6 +115,11 @@ was tested, what still needs a real QEMU boot) behind each entry.
 - `serial://<vm-name>` — a read-only MCP resource exposing a VM's full COM1
   serial console log (the same data `qemu_serial` reads) for a client that
   can fetch resources directly, without a tool-call round trip.
+- `screenshot://<vm-name>` — a read-only MCP resource exposing a VM's
+  display as a PNG image (the same data `qemu_screenshot` captures), for a
+  client that can fetch binary resources directly. Needs a live QMP
+  connection, unlike `serial://<vm-name>`, so it only works while the VM
+  is running.
 
 ### Changed
 - `qemu_wait_serial` now searches only output after the previous successful wait's match
