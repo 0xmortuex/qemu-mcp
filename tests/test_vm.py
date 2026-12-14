@@ -2893,7 +2893,9 @@ def test_screenshot_resource_raises_resource_error_for_exited_vm(tmp_path):
     _register_fake_vm("screenshot-resource-exited", workdir)
 
     try:
-        with pytest.raises(ResourceError, match="has exited"):
+        with pytest.raises(
+            ResourceError, match=r"has exited.*unlike serial://screenshot-resource-exited"
+        ):
             server.screenshot_resource(name="screenshot-resource-exited")
     finally:
         vm._vms.pop("screenshot-resource-exited", None)

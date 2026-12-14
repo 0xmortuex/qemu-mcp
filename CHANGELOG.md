@@ -324,3 +324,6 @@ was tested, what still needs a real QEMU boot) behind each entry.
   `qemu_boot` call for the same disk in that window slipped past the
   running-VM check entirely. `qemu_disk_resize` now also refuses while a
   `qemu_boot` call for that disk is still in flight.
+- `screenshot://{name}`'s "VM has exited" error message used a plain string
+  (not an f-string) for its second half, so it printed the literal text
+  `unlike serial://{name}` instead of the real VM name.

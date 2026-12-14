@@ -937,7 +937,7 @@ def screenshot_resource(name: str) -> bytes:
     if not vm.running:
         raise ResourceError(
             f"VM {name!r} has exited (code {vm.proc.returncode}) - a screenshot "
-            "needs a live QMP connection, unlike serial://{name}"
+            f"needs a live QMP connection, unlike serial://{name}"
         )
     with vmmod.in_use(name):
         fd, ppm = tempfile.mkstemp(suffix=".ppm", dir=vm.workdir)
