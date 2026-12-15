@@ -1397,6 +1397,54 @@ def test_stop_removes_the_vm_workdir(tmp_path):
     assert not workdir.exists()
 
 
+def test_stop_does_not_evict_a_newer_vm_reusing_the_same_name(tmp_path, monkeypatch):
+    # Regression test: stop()'s final registry removal used to be a bare
+    # _vms.pop(name, None) with no check that the VM it just finished
+    # stopping was still the one registered - but _wait_until_not_in_use
+    # (patched here to simulate the race deterministically, no real threads
+    # needed) can take real time, long enough for a concurrent qemu_boot of
+    # the same name to register its own, unrelated VM in the meantime. A
+    # bare pop would delete that new VM's entry out from under it - still
+    # running, but now untracked by qemu_list/qemu_stop forever.
+    old_workdir = tmp_path / "old"
+    old_workdir.mkdir()
+    _register_fake_vm("reuse-test", old_workdir)
+
+    new_workdir = tmp_path / "new"
+    new_workdir.mkdir()
+    new = vm.VM(
+        name="reuse-test",
+        proc=_RunningFakeProc(),
+        qmp=_FakeQMP(),
+        workdir=str(new_workdir),
+        serial_path=str(new_workdir / "serial.log"),
+        serial_console=_FakeSerial(),
+        qemu_log=str(new_workdir / "qemu.log"),
+        cmdline=["qemu-system-x86_64"],
+        arch="x86_64",
+    )
+
+    def _fake_wait(name):
+        # Stands in for a concurrent qemu_boot() of the same name finishing
+        # its own registration while this stop() call is still winding down.
+        vm._vms[name] = new
+
+    monkeypatch.setattr(vm, "_wait_until_not_in_use", _fake_wait)
+
+    try:
+        outcome = vm.stop("reuse-test", force=True)
+        assert vm._vms.get("reuse-test") is new, (
+            "stop() evicted a newer VM that reused this name while this call was "
+            "still winding down - it's now running but untracked"
+        )
+    finally:
+        vm._vms.pop("reuse-test", None)
+
+    assert outcome == "already exited"
+    assert not old_workdir.exists()
+    assert new_workdir.exists(), "stop() removed the newer VM's workdir"
+
+
 class _QuitExitsProc(_FakeProc):
     """Running until quit()/kill() is called, then reports exited."""
 

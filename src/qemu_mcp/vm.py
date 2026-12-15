@@ -1251,6 +1251,15 @@ def stop(
     vm.qmp.close()
     vm.serial_console.close()
     with _vms_lock:
-        _vms.pop(name, None)
+        # Identity-checked, not a bare pop(name, None): _wait_until_not_in_use
+        # above can take a few seconds, long enough for a concurrent boot()
+        # to reuse this same name in the meantime (reap_dead() or this very
+        # call already made `name` look free the moment this VM stopped
+        # running) and register its own, unrelated VM under it. A bare pop
+        # would delete that new VM's registry entry out from under it -
+        # still running, but now untracked by qemu_list/qemu_stop forever -
+        # instead of only ever removing the VM this call actually stopped.
+        if _vms.get(name) is vm:
+            del _vms[name]
     shutil.rmtree(vm.workdir, ignore_errors=True)
     return outcome

@@ -327,3 +327,11 @@ was tested, what still needs a real QEMU boot) behind each entry.
 - `screenshot://{name}`'s "VM has exited" error message used a plain string
   (not an f-string) for its second half, so it printed the literal text
   `unlike serial://{name}` instead of the real VM name.
+- `qemu_stop`'s final registry removal was a bare `pop(name, None)` with no
+  check that the VM it just finished stopping was still the one
+  registered - its wait for in-flight callers can take real time, long
+  enough for a concurrent `qemu_boot` of the same name to register its own
+  VM in the meantime. The old `stop()` call would then delete that newer
+  VM's entry, leaving it running but untracked by `qemu_list`/`qemu_stop`
+  forever. The removal is now identity-checked, the same pattern already
+  used for `max_runtime_s`'s timer callback.
