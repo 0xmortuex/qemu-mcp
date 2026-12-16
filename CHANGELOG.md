@@ -335,3 +335,10 @@ was tested, what still needs a real QEMU boot) behind each entry.
   VM's entry, leaving it running but untracked by `qemu_list`/`qemu_stop`
   forever. The removal is now identity-checked, the same pattern already
   used for `max_runtime_s`'s timer callback.
+- `qemu_wait_serial`'s `from_start=True` could rewind its own "last match"
+  cursor backward when the match it found sat earlier in the log than the
+  cursor had already advanced to - the very next default
+  (`from_start=False`) wait would then start searching from that earlier
+  position and could immediately re-match output a previous wait had
+  already consumed, instead of blocking for genuinely new output as its
+  own docstring promises. The cursor now only ever moves forward.

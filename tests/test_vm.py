@@ -4506,6 +4506,15 @@ def test_wait_serial_only_sees_output_after_the_last_match(tmp_path):
         assert server.qemu_wait_serial("wait-mark", "> ", timeout_s=0).startswith("FOUND")
         assert server.qemu_wait_serial(
             "wait-mark", "boot", timeout_s=0, from_start=True).startswith("FOUND")
+        # Regression: the from_start=True call above matched "boot" at
+        # position 0, well before the mark the prior "> " waits had already
+        # advanced to (the end of the log). Before this fix, finding a match
+        # that early unconditionally overwrote the mark with that earlier
+        # position, rewinding it - so this next ordinary wait would have
+        # immediately re-matched the *same* "> " the third call above already
+        # consumed, instead of correctly finding no new occurrence yet.
+        assert server.qemu_wait_serial(
+            "wait-mark", "> ", timeout_s=0, poll_interval_s=0.01).startswith("TIMEOUT")
     finally:
         vm._vms.pop("wait-mark", None)
 

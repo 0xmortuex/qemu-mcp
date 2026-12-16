@@ -621,7 +621,11 @@ def qemu_wait_serial(
     match, so waiting for "$ " after typing a command finds the NEW prompt,
     not the one already on screen. The first wait searches from the start
     of the log (so a marker printed before the call is still found);
-    from_start=True searches the whole log again.
+    from_start=True searches the whole log again, without rewinding later
+    default (from_start=False) waits - an earlier-than-the-current-mark
+    match found this way never moves the mark backward, so the next
+    from_start=False wait still only sees output after the furthest match
+    found so far.
     Returns the serial tail either way, prefixed FOUND or TIMEOUT. Always
     checks at least once, even if timeout_s is 0 or negative. Two calls for
     the same VM made concurrently are serialized (the second blocks until
@@ -655,7 +659,19 @@ def qemu_wait_serial(
             out = raw.decode("utf-8", errors="replace")
             hit = raw.find(needle)
             if hit >= 0:
-                vm.serial_mark = start + hit + len(needle)
+                # max(), not a plain assignment: from_start=True searches
+                # from position 0 regardless of how far vm.serial_mark has
+                # already advanced, so a match it finds can sit *before*
+                # the current mark. Without max(), that would rewind the
+                # mark - the very next default (from_start=False) wait
+                # would then start its search from that earlier position
+                # and could immediately re-match output a previous wait
+                # already consumed, instead of blocking for genuinely new
+                # output as its own docstring promises. A normal
+                # (from_start=False) wait already always moves the mark
+                # forward on its own (start IS the current mark, and
+                # hit + len(needle) >= 1), so max() changes nothing there.
+                vm.serial_mark = max(vm.serial_mark, start + hit + len(needle))
                 return "FOUND\n" + vmmod.tail(out, 20)
             if not vm.running:
                 return "VM EXITED\n" + vmmod.tail(out, 20)
