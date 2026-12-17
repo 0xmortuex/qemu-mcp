@@ -593,6 +593,11 @@ def _running_vm_using_disk(path: str) -> str | None:
     instead of being updated through QEMU's block layer. QEMU has its own
     live QMP `block_resize` command for exactly this case, which is the
     pointer given in disk_resize()'s error instead of a flat refusal.
+
+    Checks both what the VM was booted with (cmdline's -drive flags) and
+    whatever qemu_change_media has since live-swapped into a device
+    (VM.media_paths) - cmdline alone misses a medium attached only after
+    boot, which QEMU has just as much open as one from -drive.
     """
     try:
         target = os.path.realpath(path)
@@ -601,7 +606,7 @@ def _running_vm_using_disk(path: str) -> str | None:
     for candidate in list_vms():
         if not candidate.running:
             continue
-        if target in _drive_file_realpaths(candidate.cmdline):
+        if target in _drive_file_realpaths(candidate.cmdline) or target in candidate.media_paths.values():
             return candidate.name
     return None
 
@@ -640,10 +645,11 @@ def disk_resize(path: str, size: str, shrink: bool = False) -> str:
     forwards that same --shrink flag rather than re-implementing the safety
     check.
 
-    Refuses to resize a disk that's attached (via qemu_boot's own `disk` or
-    a `-drive` in `extra_args`) to a currently running VM, or to one whose
-    qemu_boot call is still in flight (QEMU already has the file open from
-    the moment it launches, well before qemu_boot returns) - running
+    Refuses to resize a disk that's attached (via qemu_boot's own `disk`, a
+    `-drive` in `extra_args`, or a later qemu_change_media swap) to a
+    currently running VM, or to one whose qemu_boot call is still in flight
+    (QEMU already has the file open from the moment it launches, well
+    before qemu_boot returns) - running
     qemu-img against the same file a live QEMU process has open can corrupt
     it, since QEMU's own block layer never sees the change. Stop the VM
     first, or use QEMU's live `block_resize` QMP command instead (via
@@ -716,6 +722,16 @@ class VM:
     # pointless stop() call once the deadline arrives.
     max_runtime_timer: threading.Timer | None = None
     started_at: float = field(default_factory=time.monotonic)
+    # realpath() of whatever qemu_change_media last attached to a given
+    # device id/QOM path, via QMP blockdev-change-medium - keyed by that
+    # device string. cmdline only reflects what the VM was *booted* with,
+    # so a live media swap changes what's actually attached without
+    # updating it; _running_vm_using_disk checks this too, or a
+    # qemu_disk_resize racing a VM that's had its media swapped since boot
+    # could resize a disk QEMU still has open under the new medium. Only
+    # devices swapped at least once appear here - one attached since boot
+    # and never swapped is already covered by cmdline.
+    media_paths: dict[str, str] = field(default_factory=dict)
     # Serial-log byte offset just past the last qemu_wait_serial match, so
     # the next wait only sees new output (e.g. the prompt after a command).
     serial_mark: int = 0

@@ -400,6 +400,48 @@ def test_disk_resize_allows_a_disk_not_attached_to_any_running_vm(tmp_path, monk
         vm._vms.pop("other-vm", None)
 
 
+def test_disk_resize_refuses_a_disk_live_swapped_in_via_change_media(tmp_path):
+    # Regression test: _running_vm_using_disk used to only scan cmdline (the
+    # VM's boot-time -drive flags), so a disk only ever attached later via
+    # qemu_change_media's blockdev-change-medium - never on the command line
+    # at all - went completely undetected, letting qemu_disk_resize corrupt
+    # a disk QEMU still had open under that device.
+    disk = tmp_path / "swapped-in.qcow2"
+    disk.write_bytes(b"not a real disk")
+    workdir = tmp_path / "running-vm-workdir-swap"
+    workdir.mkdir()
+    running = _register_fake_vm("disk-swapped-in", workdir)
+    running.proc = _RunningFakeProc()
+    running.cmdline = ["qemu-system-x86_64"]  # no -drive naming this disk at all
+    running.media_paths["ide1-cd0"] = os.path.realpath(str(disk))
+
+    try:
+        with pytest.raises(RuntimeError, match="disk-swapped-in"):
+            vm.disk_resize(str(disk), "20G")
+    finally:
+        vm._vms.pop("disk-swapped-in", None)
+
+
+def test_disk_resize_allows_a_disk_change_media_swapped_back_out_of(tmp_path, monkeypatch):
+    # The flip side: once a device's media is swapped again to a different
+    # file, the previous one is no longer attached and should resize again.
+    disk = tmp_path / "swapped-out.qcow2"
+    disk.write_bytes(b"not a real disk")
+    workdir = tmp_path / "running-vm-workdir-swap-out"
+    workdir.mkdir()
+    running = _register_fake_vm("disk-swapped-out", workdir)
+    running.proc = _RunningFakeProc()
+    running.cmdline = ["qemu-system-x86_64"]
+    running.media_paths["ide1-cd0"] = os.path.realpath(str(tmp_path / "something-else.qcow2"))
+    monkeypatch.setenv("PATH", "")
+
+    try:
+        with pytest.raises(FileNotFoundError, match="qemu-img"):
+            vm.disk_resize(str(disk), "20G")
+    finally:
+        vm._vms.pop("disk-swapped-out", None)
+
+
 def test_disk_resize_refuses_a_disk_a_boot_call_has_in_flight(tmp_path):
     # Simulates the window between boot()'s Popen() (QEMU already has the
     # disk file open) and its QMP handshake finishing (only then is the VM
@@ -2427,6 +2469,47 @@ def test_qemu_change_media_passes_format_and_force_when_given(tmp_path):
         ("blockdev-change-medium",
          {"id": "scsi0-0-0", "filename": str(disk), "force": True, "format": "qcow2"})
     ]
+
+
+def test_qemu_change_media_records_the_new_path_in_media_paths(tmp_path):
+    from qemu_mcp import server
+
+    workdir = tmp_path / "qemu-mcp-changemedia-records"
+    workdir.mkdir()
+    fake = _register_fake_vm("changemedia-records", workdir)
+    fake.proc = _RunningFakeProc()
+    fake.qmp = _RecordingQMP({})
+    disk = tmp_path / "new.iso"
+    disk.write_bytes(b"iso")
+
+    try:
+        server.qemu_change_media(name="changemedia-records", device="ide1-cd0", path=str(disk))
+        assert fake.media_paths == {"ide1-cd0": os.path.realpath(str(disk))}
+        # qemu_disk_resize's running-VM check must now see it too, even
+        # though it never appeared on this VM's (fake, empty) cmdline.
+        with pytest.raises(RuntimeError, match="changemedia-records"):
+            vm.disk_resize(str(disk), "20G")
+    finally:
+        vm._vms.pop("changemedia-records", None)
+
+
+def test_qemu_change_media_does_not_record_the_path_when_qmp_fails(tmp_path):
+    from qemu_mcp import server
+
+    workdir = tmp_path / "qemu-mcp-changemedia-qmpfail"
+    workdir.mkdir()
+    fake = _register_fake_vm("changemedia-qmpfail", workdir)
+    fake.proc = _RunningFakeProc()
+    fake.qmp = _FakeQMP()  # command() always raises QMPError
+    disk = tmp_path / "new.iso"
+    disk.write_bytes(b"iso")
+
+    try:
+        with pytest.raises(vm.QMPError):
+            server.qemu_change_media(name="changemedia-qmpfail", device="ide1-cd0", path=str(disk))
+        assert fake.media_paths == {}, "a failed swap must not be recorded as attached"
+    finally:
+        vm._vms.pop("changemedia-qmpfail", None)
 
 
 class _AssertsInUseChangeMediaQMP(_FakeQMP):

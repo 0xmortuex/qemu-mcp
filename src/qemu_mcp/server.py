@@ -533,6 +533,13 @@ def qemu_change_media(
     new image. force=True ejects even a drive the guest has locked (its
     tray "closed" on the medium); the default refuses in that case instead
     of surprising the guest. Wraps QMP blockdev-change-medium.
+
+    Remembers `path` as attached to `device` for this VM, so a later
+    qemu_disk_resize call on it is refused the same way one on a disk given
+    at qemu_boot time already is - without this, qemu_disk_resize's
+    running-VM check (which otherwise only looks at the VM's boot-time
+    command line) would miss a medium that was only ever attached by a
+    qemu_change_media call like this one.
     """
     if not os.path.isfile(path):
         raise FileNotFoundError(f"path not found: {path}")
@@ -542,6 +549,10 @@ def qemu_change_media(
         arguments["format"] = format
     with vmmod.in_use(name):
         vm.qmp.command("blockdev-change-medium", **arguments)
+    try:
+        vm.media_paths[device] = os.path.realpath(path)
+    except OSError:
+        vm.media_paths[device] = path
     return f"changed media on {device!r} (VM {name!r}) to {path!r}"
 
 
@@ -812,10 +823,11 @@ def qemu_disk_resize(path: str, size: str, shrink: bool = False) -> str:
     current size - qemu-img refuses otherwise, since shrinking can discard
     any data stored past the new end of the image. path must already exist
     (use qemu_disk_create for a new image). Refuses to run if path is
-    currently attached to a VM that's still running (resizing a live VM's
-    disk file out from under it can corrupt it) - stop that VM first, or
-    use QEMU's live block_resize QMP command (via qemu_qmp) if it must stay
-    running.
+    currently attached to a VM that's still running - whether given to
+    qemu_boot directly or swapped in later via qemu_change_media - since
+    resizing a live VM's disk file out from under it can corrupt it; stop
+    that VM first, or use QEMU's live block_resize QMP command (via
+    qemu_qmp) if it must stay running.
     """
     return vmmod.disk_resize(path, size, shrink)
 

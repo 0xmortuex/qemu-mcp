@@ -342,3 +342,10 @@ was tested, what still needs a real QEMU boot) behind each entry.
   position and could immediately re-match output a previous wait had
   already consumed, instead of blocking for genuinely new output as its
   own docstring promises. The cursor now only ever moves forward.
+- `qemu_disk_resize`'s running-VM check only scanned a VM's boot-time
+  command line for `-drive` flags, so a disk attached only afterward via
+  `qemu_change_media`'s live `blockdev-change-medium` swap - never on the
+  command line at all - went completely undetected, letting
+  `qemu_disk_resize` run `qemu-img resize` against a file QEMU still had
+  open under that device. `qemu_change_media` now records what it last
+  attached to a device, and the running-VM check looks there too.
