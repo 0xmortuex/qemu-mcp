@@ -4,8 +4,9 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project has not yet made a versioned release, so everything so far is
-listed under [Unreleased]; see `BACKLOG.md` for verification detail (what
-was tested, what still needs a real QEMU boot) behind each entry.
+listed under [Unreleased]; see `BACKLOG_ARCHIVE.md` (or `BACKLOG.md` for
+anything still open) for verification detail (what was tested, what still
+needs a real QEMU boot) behind each entry.
 
 ## [Unreleased]
 
