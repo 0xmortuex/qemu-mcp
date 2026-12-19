@@ -1,4 +1,5 @@
-"""End-to-end smoke test: boots a real guest and exercises every tool.
+"""End-to-end smoke test: boots a real guest and exercises every tool,
+plus the serial:// and screenshot:// MCP resources.
 
 Needs a bootable image. Point QEMU_MCP_TEST_ISO at any bootable ISO
 (a hobby-OS ISO, an Alpine netboot ISO, anything that draws to VGA):
@@ -54,6 +55,15 @@ with open(OUT, "wb") as f:
     f.write(png)
 print(f"screenshot 1: {len(png)} bytes -> {OUT}")
 
+# serial://{name} and screenshot://{name} are plain MCP resources, not tools -
+# qemu_screenshot/qemu_serial above already exercise the same QMP/log-file
+# plumbing, but nothing else in this script calls the resource handlers
+# themselves, so a real boot never actually confirms they work.
+resource_png = server.screenshot_resource(name="smoke")
+assert resource_png[:8] == b"\x89PNG\r\n\x1a\n", "screenshot:// resource did not produce a PNG"
+print(f"screenshot:// resource: {len(resource_png)} bytes")
+print("serial:// resource:", server.serial_resource(name="smoke")[-200:])
+
 print(server.qemu_key(name="smoke", combo="esc"))
 print(server.qemu_type(name="smoke", text="help\n"))
 time.sleep(1)
@@ -96,6 +106,12 @@ time.sleep(1)
 print("serial tail:", server.qemu_serial(name="smoke", tail_lines=5)[:400])
 print(server.qemu_qmp(name="smoke", command="query-status"))
 print(server.qemu_stop(name="smoke", force=True))
+
+# serial://{name} is documented to keep working after the VM has exited
+# (unlike screenshot://{name}, which needs a live QMP connection) - check
+# that against a real exited VM, before qemu_list's call below reaps it.
+print("serial:// resource (exited VM):", server.serial_resource(name="smoke")[-200:])
+
 print(server.qemu_list())
 
 if not DISK:

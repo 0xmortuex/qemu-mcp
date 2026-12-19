@@ -146,6 +146,12 @@ needs a real QEMU boot) behind each entry.
   `pyproject.toml` classifiers, after verifying ruff, `mypy --strict`, and
   the full non-QEMU test suite all pass unchanged against a real CPython
   3.14.6 install.
+- `tests/smoke_test.py` (the real-QEMU end-to-end script) now also calls the
+  `serial://`/`screenshot://` MCP resource handlers directly, both while the
+  VM is running and (for `serial://`) after it has exited - previously
+  nothing in that script ever invoked them, so a real boot never actually
+  confirmed they work; they were only covered by `tests/test_vm.py`'s mocked
+  unit tests.
 
 ### Fixed
 - `qemu_type` translated characters while sending, so an untypeable character left a
