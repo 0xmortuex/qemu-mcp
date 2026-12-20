@@ -319,3 +319,7 @@ stays something the next session can actually read before picking today's item.
 ## Audit (2026-12-19)
 - Re-read `server.py`, `vm.py`, `qmp.py`, `serial.py`, `screen.py`, `mouse.py`, `keys.py`, `snapshot.py` end to end plus every unchecked item below this point; ran ruff/mypy --strict/the full non-QEMU pytest suite in a clean venv, all clean. No new source bug found.
 - [x] `tests/smoke_test.py` never called the `serial://`/`screenshot://` MCP resource handlers, so a real boot never confirmed them end-to-end (only `tests/test_vm.py`'s mocks did) — now exercises both.
+
+## Audit (2026-12-20)
+- Re-read every module end to end plus every unchecked item below this point; ran ruff/mypy --strict/the full non-QEMU pytest suite (all 587 passing) plus a coverage run in a clean venv. No new source bug found, but coverage flagged `qmp.py` at only 81% (lowest of any module) — its connect-retry timeout and `command()`'s `QMPError`-on-`{"error":...}` path (the mechanism every `qemu_*` tool's error surfacing for a rejected QMP command depends on) had zero direct tests.
+- [x] Added three `test_qmp.py` tests for that gap (connect timeout with nothing listening; `command()` raising with the error's `desc`; the no-`desc` dict-fallback branch) — `qmp.py` coverage now 90%.

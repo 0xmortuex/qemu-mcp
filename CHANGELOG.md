@@ -152,6 +152,13 @@ needs a real QEMU boot) behind each entry.
   nothing in that script ever invoked them, so a real boot never actually
   confirmed they work; they were only covered by `tests/test_vm.py`'s mocked
   unit tests.
+- `qmp.py`'s `QMPClient` connect-retry timeout and `command()`'s `QMPError`
+  on a QEMU-reported `{"error": ...}` response - the exact mechanism every
+  `qemu_*` tool's error reporting for a rejected QMP command (or a QEMU
+  that never opens its QMP socket at all) depends on - had no direct test
+  anywhere; every existing `test_qmp.py` test only ever saw `{"return":
+  ...}` responses from its fake QMP server. Added three tests, raising
+  `qmp.py`'s own test coverage from 81% to 90%.
 
 ### Fixed
 - `qemu_type` translated characters while sending, so an untypeable character left a

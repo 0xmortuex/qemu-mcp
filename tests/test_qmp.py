@@ -256,6 +256,72 @@ def test_read_msg_wraps_a_malformed_json_line_in_qmp_error():
         server.close()
 
 
+def test_connect_raises_qmp_error_after_timing_out_with_nothing_listening():
+    # Covers the retry-connect loop itself (__init__ retries OSError until
+    # connect_timeout elapses, then raises) - every other test in this file
+    # starts from a QMPClient that already connected successfully, so this
+    # path (the one a caller actually hits when QEMU never opens its QMP
+    # socket at all, e.g. it crashed before binding it) had no direct test.
+    # Bind-then-close instead of an arbitrary unused port number: that
+    # guarantees nothing else on this machine can be listening on it.
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+    with pytest.raises(QMPError, match="could not connect"):
+        QMPClient(port, connect_timeout=0.3)
+
+
+def test_command_raises_qmp_error_with_desc_on_an_error_response():
+    # Covers command()'s "error" in resp branch - every qemu_* tool's
+    # error reporting for a QMP command QEMU itself rejects (bad argument,
+    # unknown device, snapshot failure, ...) goes through this exact line,
+    # but nothing exercised it: every other test here only ever sees
+    # {"return": ...} responses.
+    server, port = _erroring_qmp_server({"class": "GenericError", "desc": "no such device"})
+    try:
+        client = QMPClient(port)
+        with pytest.raises(QMPError, match="no such device"):
+            client.command("device_del", id="nope")
+    finally:
+        client.close()
+        server.close()
+
+
+def test_command_raises_qmp_error_with_whole_dict_when_desc_is_missing():
+    # resp["error"].get("desc", resp["error"]) falls back to the whole error
+    # dict when "desc" isn't present - real QEMU always sends "desc", but
+    # nothing pinned this fallback behavior either.
+    server, port = _erroring_qmp_server({"class": "GenericError"})
+    try:
+        client = QMPClient(port)
+        with pytest.raises(QMPError, match="GenericError"):
+            client.command("device_del", id="nope")
+    finally:
+        client.close()
+        server.close()
+
+
+def _erroring_qmp_server(error):
+    """A QMP server that completes the handshake, then replies to the next
+    command with {"error": error}."""
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    port = server.getsockname()[1]
+    server.listen(1)
+
+    def run():
+        conn, _ = server.accept()
+        conn.sendall(b'{"QMP": {"version": {}}}\n')
+        conn.recv(65536)  # qmp_capabilities
+        conn.sendall(b'{"return": {}}\n')
+        conn.recv(65536)  # the command under test
+        conn.sendall(json.dumps({"error": error}).encode() + b"\n")
+
+    threading.Thread(target=run, daemon=True).start()
+    return server, port
+
+
 def test_close_waits_for_an_in_progress_command_before_closing():
     # close() must share command()'s lock: vm.stop() calls qmp.close()
     # without waiting for a concurrent qemu_qmp call the way it waits for
