@@ -753,35 +753,40 @@ def qemu_wait_screen(
 
 
 @tool(read_only=True, destructive=False, idempotent=True, open_world=False)
-def qemu_version(arch: str = "x86_64") -> str:
+def qemu_version(arch: str = "x86_64", timeout_s: float = 10.0) -> str:
     """Report `qemu-system-<arch> --version`'s own output, without booting a VM.
 
     Useful when a QMP command or machine type behaves unexpectedly and you
     need to know what's actually installed - arch picks the same
-    qemu-system-<arch> binary qemu_boot would use.
+    qemu-system-<arch> binary qemu_boot would use. timeout_s (default 10)
+    bounds how long to wait for the subprocess; raise it on a slow/loaded host.
     """
-    return vmmod.version(arch)
+    return vmmod.version(arch, timeout_s)
 
 
 @tool(read_only=True, destructive=False, idempotent=True, open_world=False)
-def qemu_machines(arch: str = "x86_64") -> str:
+def qemu_machines(arch: str = "x86_64", timeout_s: float = 10.0) -> str:
     """Report `qemu-system-<arch> -M help`'s own output: every valid qemu_boot `machine` value.
 
     Non-x86 archs (aarch64, riscv64...) have no default machine and need
     `machine` set explicitly on qemu_boot - this is the full list for a
     given arch, without needing a shell to run the command yourself.
+    timeout_s (default 10) bounds how long to wait for the subprocess; raise
+    it on a slow/loaded host.
     """
-    return vmmod.machines(arch)
+    return vmmod.machines(arch, timeout_s)
 
 
 @tool(read_only=True, destructive=False, idempotent=True, open_world=False)
-def qemu_cpu_models(arch: str = "x86_64") -> str:
+def qemu_cpu_models(arch: str = "x86_64", timeout_s: float = 10.0) -> str:
     """Report `qemu-system-<arch> -cpu help`'s own output: every valid qemu_boot `cpu` value.
 
     Lists the models/features qemu_boot's `cpu` param accepts for a given
-    arch, without needing a shell to run the command yourself.
+    arch, without needing a shell to run the command yourself. timeout_s
+    (default 10) bounds how long to wait for the subprocess; raise it on a
+    slow/loaded host.
     """
-    return vmmod.cpu_models(arch)
+    return vmmod.cpu_models(arch, timeout_s)
 
 
 # Not destructive: refuses to overwrite an existing path instead of

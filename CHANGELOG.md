@@ -121,6 +121,10 @@ needs a real QEMU boot) behind each entry.
   client that can fetch binary resources directly. Needs a live QMP
   connection, unlike `serial://<vm-name>`, so it only works while the VM
   is running.
+- Overridable `timeout_s` (default 10, same as before) on `qemu_version`,
+  `qemu_machines`, and `qemu_cpu_models` — previously hardcoded, unlike
+  every other QEMU-adjacent timeout in this project; useful on a
+  slow/loaded host.
 
 ### Changed
 - `qemu_wait_serial` now searches only output after the previous successful wait's match

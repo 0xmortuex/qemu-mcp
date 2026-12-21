@@ -323,3 +323,7 @@ stays something the next session can actually read before picking today's item.
 ## Audit (2026-12-20)
 - Re-read every module end to end plus every unchecked item below this point; ran ruff/mypy --strict/the full non-QEMU pytest suite (all 587 passing) plus a coverage run in a clean venv. No new source bug found, but coverage flagged `qmp.py` at only 81% (lowest of any module) — its connect-retry timeout and `command()`'s `QMPError`-on-`{"error":...}` path (the mechanism every `qemu_*` tool's error surfacing for a rejected QMP command depends on) had zero direct tests.
 - [x] Added three `test_qmp.py` tests for that gap (connect timeout with nothing listening; `command()` raising with the error's `desc`; the no-`desc` dict-fallback branch) — `qmp.py` coverage now 90%.
+
+## Audit (2026-12-21)
+- Remaining unchecked items (GIF, `server.py`/`vm.py`/`tests/test_vm.py` size notes, QGA scope note) are all genuinely not completable in one session — not re-litigated, not touched.
+- [x] `vm._run_qemu_flag()` (backs `qemu_version`/`qemu_machines`/`qemu_cpu_models`) hardcoded `timeout=10` on its `subprocess.run` with no override, unlike every other QEMU-adjacent timeout in this project (QMP connect/read, `qemu_stop`'s graceful/kill, wait-loop poll intervals). Added `timeout_s: float = 10.0` through `_run_qemu_flag`/`version`/`machines`/`cpu_models` and the three MCP tools, with the same `must be positive` `ValueError` validation used everywhere else.

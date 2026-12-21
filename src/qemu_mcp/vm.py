@@ -93,46 +93,48 @@ def find_qemu(arch: str) -> str:
     )
 
 
-def _run_qemu_flag(arch: str, flag: str) -> str:
+def _run_qemu_flag(arch: str, flag: str, timeout_s: float = 10.0) -> str:
     """Run `qemu-system-<arch> <flag>` and return its stdout/stderr, without booting a VM."""
+    if timeout_s <= 0:
+        raise ValueError(f"invalid timeout_s {timeout_s!r}: must be positive")
     qemu = find_qemu(arch)
     try:
         result = subprocess.run(
-            [qemu, flag], capture_output=True, text=True, timeout=10, check=False
+            [qemu, flag], capture_output=True, text=True, timeout=timeout_s, check=False
         )
     except subprocess.SubprocessError as e:
         raise RuntimeError(f"running '{qemu} {flag}' failed: {e}") from e
     return (result.stdout or result.stderr).strip()
 
 
-def version(arch: str) -> str:
+def version(arch: str, timeout_s: float = 10.0) -> str:
     """Run `qemu-system-<arch> --version` and return its output, without booting a VM.
 
     Lets a caller check what's actually installed (version, and therefore
     which QMP commands/machine types it supports) before committing to a
     qemu_boot call.
     """
-    return _run_qemu_flag(arch, "--version")
+    return _run_qemu_flag(arch, "--version", timeout_s)
 
 
-def machines(arch: str) -> str:
+def machines(arch: str, timeout_s: float = 10.0) -> str:
     """Run `qemu-system-<arch> -M help` and return its output, without booting a VM.
 
     Lists every `machine` value qemu_boot accepts for this arch - the same
     list the README otherwise tells a human to find by running this command
     themselves, which an agent driving this server has no shell to do.
     """
-    return _run_qemu_flag(arch, "-M help")
+    return _run_qemu_flag(arch, "-M help", timeout_s)
 
 
-def cpu_models(arch: str) -> str:
+def cpu_models(arch: str, timeout_s: float = 10.0) -> str:
     """Run `qemu-system-<arch> -cpu help` and return its output, without booting a VM.
 
     Lists every `cpu` value qemu_boot accepts for this arch - the same list
     the README otherwise tells a human to find by running this command
     themselves, which an agent driving this server has no shell to do.
     """
-    return _run_qemu_flag(arch, "-cpu help")
+    return _run_qemu_flag(arch, "-cpu help", timeout_s)
 
 
 def _free_port() -> int:

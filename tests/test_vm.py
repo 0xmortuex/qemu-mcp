@@ -134,6 +134,26 @@ def test_version_wraps_a_timeout_as_runtime_error(tmp_path, monkeypatch):
         vm.version("x86_64")
 
 
+def test_version_passes_custom_timeout_s_to_subprocess_run(tmp_path, monkeypatch):
+    _make_fake_binary(tmp_path, "qemu-system-x86_64")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    seen_timeout = {}
+
+    def _fake_run(*args, **kwargs):
+        seen_timeout["timeout"] = kwargs.get("timeout")
+        return subprocess.CompletedProcess(args[0], 0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(vm.subprocess, "run", _fake_run)
+    vm.version("x86_64", timeout_s=42.0)
+    assert seen_timeout["timeout"] == 42.0
+
+
+@pytest.mark.parametrize("timeout_s", [0, -1.0])
+def test_version_rejects_non_positive_timeout_s(timeout_s):
+    with pytest.raises(ValueError, match="timeout_s"):
+        vm.version("x86_64", timeout_s=timeout_s)
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="fake binary is a POSIX shell script")
 def test_machines_returns_dash_m_help_output(tmp_path, monkeypatch):
     _make_fake_qemu_script(tmp_path, 'echo "Supported machines are:\\nq35 ...\\npc ..."')
@@ -159,6 +179,12 @@ def test_machines_wraps_a_timeout_as_runtime_error(tmp_path, monkeypatch):
         vm.machines("x86_64")
 
 
+@pytest.mark.parametrize("timeout_s", [0, -1.0])
+def test_machines_rejects_non_positive_timeout_s(timeout_s):
+    with pytest.raises(ValueError, match="timeout_s"):
+        vm.machines("x86_64", timeout_s=timeout_s)
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="fake binary is a POSIX shell script")
 def test_cpu_models_returns_dash_cpu_help_output(tmp_path, monkeypatch):
     _make_fake_qemu_script(tmp_path, 'echo "x86 Qemu64 ...\\nx86 max ..."')
@@ -182,6 +208,12 @@ def test_cpu_models_wraps_a_timeout_as_runtime_error(tmp_path, monkeypatch):
     monkeypatch.setattr(vm.subprocess, "run", _timing_out)
     with pytest.raises(RuntimeError, match="-cpu help"):
         vm.cpu_models("x86_64")
+
+
+@pytest.mark.parametrize("timeout_s", [0, -1.0])
+def test_cpu_models_rejects_non_positive_timeout_s(timeout_s):
+    with pytest.raises(ValueError, match="timeout_s"):
+        vm.cpu_models("x86_64", timeout_s=timeout_s)
 
 
 def test_disk_format_detects_qcow2_magic(tmp_path):
