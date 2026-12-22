@@ -163,6 +163,15 @@ needs a real QEMU boot) behind each entry.
   anywhere; every existing `test_qmp.py` test only ever saw `{"return":
   ...}` responses from its fake QMP server. Added three tests, raising
   `qmp.py`'s own test coverage from 81% to 90%.
+- `server.qemu_boot`'s own confirmation-message formatting (the `-M`/`-smp`/
+  `-accel`/`-cpu`/`hostfwd=`/`-no-reboot`/`-no-shutdown`/`auto-stops`/`VNC on`
+  notes it builds from its params, plus `vm.proc.pid` and `vm.serial_path`)
+  had no test anywhere this suite runs - every `test_boot_*` test calls
+  `vm.boot()` directly to check the QEMU command line, not `server.qemu_boot`
+  itself, and `smoke_test.py` (which does call it) needs a real QEMU this
+  environment doesn't have. Added two tests that monkeypatch `vm.boot` to
+  skip QEMU entirely and check the returned message's notes directly, for
+  both every-note-present and every-note-absent.
 
 ### Fixed
 - `qemu_type` translated characters while sending, so an untypeable character left a

@@ -4656,3 +4656,83 @@ def test_type_sends_nothing_when_any_character_is_untypeable(tmp_path):
         assert len(sent) == 2
     finally:
         vm._vms.pop("type-atomic", None)
+
+
+def _fake_boot_returning(workdir, **vm_kwargs):
+    """A stand-in for vm.boot() that skips QEMU entirely and just returns a
+    VM object server.qemu_boot can build its confirmation message from.
+
+    Every test_boot_* test above calls vm.boot() itself to check what ends
+    up on the QEMU command line; none of them go through server.qemu_boot,
+    so its own confirmation-message formatting (the machine/smp/accel/cpu/
+    hostfwd/no_reboot/no_shutdown/max_runtime/vnc notes built from qemu_boot's
+    params, plus vm.proc.pid and vm.serial_path) had no test of its own
+    anywhere this suite runs (smoke_test.py exercises it, but only against a
+    real QEMU binary this environment doesn't have). Monkeypatching vm.boot
+    itself, rather than faking a whole QEMU process, isolates exactly that
+    string-building code from vm.boot()'s own already-well-tested behavior.
+    """
+    proc = vm_kwargs.pop("proc", None) or _FakeProc()
+
+    def fake_boot(name, arch, memory_mb, iso, kernel, append, initrd, disk, extra_args,
+                  machine=None, smp=None, **kwargs):
+        return vm.VM(
+            name=name, proc=proc, qmp=_FakeQMP(), workdir=str(workdir),
+            serial_path=str(workdir / "serial.log"), serial_console=_FakeSerial(),
+            qemu_log=str(workdir / "qemu.log"), cmdline=["qemu-system-" + arch],
+            arch=arch, machine=machine, **vm_kwargs,
+        )
+    return fake_boot
+
+
+def test_qemu_boot_confirmation_message_includes_every_note(tmp_path, monkeypatch):
+    from qemu_mcp import server
+
+    workdir = tmp_path / "qemu-mcp-boot-msg"
+    workdir.mkdir()
+    fake_proc = _FakeProc()
+    fake_proc.pid = 4242
+    monkeypatch.setattr(vm, "boot", _fake_boot_returning(
+        workdir, proc=fake_proc, hostfwd="tcp::2222-:22", vnc_display=7,
+    ))
+    try:
+        message = server.qemu_boot(
+            name="boot-msg", kernel="x", arch="x86_64", memory_mb=512,
+            machine="virt", smp=2, smp_cores=1, smp_threads=2,
+            accel="kvm:tcg", cpu="max", hostfwd="tcp::2222-:22",
+            no_reboot=True, no_shutdown=True, max_runtime_s=90, vnc_display=7,
+        )
+    finally:
+        vm._vms.pop("boot-msg", None)
+
+    assert "VM 'boot-msg' booted" in message
+    assert "pid 4242" in message
+    assert "x86_64" in message
+    assert "512 MB" in message
+    assert "-M virt" in message
+    assert "-smp 2,cores=1,threads=2" in message
+    assert "-accel kvm:tcg" in message
+    assert "-cpu max" in message
+    assert "hostfwd=tcp::2222-:22" in message
+    assert "-no-reboot" in message
+    assert "-no-shutdown" in message
+    assert "auto-stops in 90s" in message
+    assert "VNC on :7 (port 5907)" in message
+    assert str(workdir / "serial.log") in message
+
+
+def test_qemu_boot_confirmation_message_omits_unset_notes(tmp_path, monkeypatch):
+    from qemu_mcp import server
+
+    workdir = tmp_path / "qemu-mcp-boot-msg-bare"
+    workdir.mkdir()
+    monkeypatch.setattr(vm, "boot", _fake_boot_returning(workdir))
+    try:
+        message = server.qemu_boot(name="boot-msg-bare", kernel="x", memory_mb=128)
+    finally:
+        vm._vms.pop("boot-msg-bare", None)
+
+    assert "128 MB" in message
+    for absent in ("-M ", "-smp", "-accel", "-cpu", "hostfwd=", "-no-reboot",
+                   "-no-shutdown", "auto-stops", "VNC on"):
+        assert absent not in message
