@@ -3979,6 +3979,120 @@ def test_boot_omits_no_reboot_and_no_shutdown_flags_when_not_given(tmp_path, mon
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="fake binary is a POSIX shell script")
+def test_boot_passes_machine_onto_the_qemu_command_line(tmp_path, monkeypatch):
+    # Regression coverage: every other qemu_boot param with its own flag
+    # (smp/accel/cpu/hostfwd/vnc/no_reboot/no_shutdown above) has a test
+    # asserting it actually reaches the built argv, but machine - the param
+    # aarch64/riscv64 boots depend on (see README's "Non-x86 archs" section)
+    # - never did; every existing machine= test either registers a VM
+    # directly (bypassing boot()'s argv-building) or mocks find_qemu/QMPClient
+    # to fail before argv is built.
+    _make_fake_qemu_script(tmp_path, "exit 0")
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ.get("PATH", ""))
+    _RecordingQMPClient.calls = []
+    monkeypatch.setattr(vm, "QMPClient", _RecordingQMPClient)
+    iso = tmp_path / "fake.iso"
+    iso.write_bytes(b"")
+
+    try:
+        booted = vm.boot(
+            name="boot-with-machine", arch="x86_64", memory_mb=64,
+            iso=str(iso), kernel=None, append=None, initrd=None,
+            disk=None, extra_args=None, machine="virt",
+        )
+        assert "-M" in booted.cmdline
+        assert booted.cmdline[booted.cmdline.index("-M") + 1] == "virt"
+    finally:
+        booted = vm._vms.pop("boot-with-machine", None)
+        if booted is not None:
+            booted.proc.wait(timeout=3)
+            shutil.rmtree(booted.workdir, ignore_errors=True)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fake binary is a POSIX shell script")
+def test_boot_omits_machine_flag_when_not_given(tmp_path, monkeypatch):
+    _make_fake_qemu_script(tmp_path, "exit 0")
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ.get("PATH", ""))
+    _RecordingQMPClient.calls = []
+    monkeypatch.setattr(vm, "QMPClient", _RecordingQMPClient)
+    iso = tmp_path / "fake.iso"
+    iso.write_bytes(b"")
+
+    try:
+        booted = vm.boot(
+            name="boot-without-machine", arch="x86_64", memory_mb=64,
+            iso=str(iso), kernel=None, append=None, initrd=None,
+            disk=None, extra_args=None,
+        )
+        assert "-M" not in booted.cmdline
+    finally:
+        booted = vm._vms.pop("boot-without-machine", None)
+        if booted is not None:
+            booted.proc.wait(timeout=3)
+            shutil.rmtree(booted.workdir, ignore_errors=True)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fake binary is a POSIX shell script")
+def test_boot_passes_kernel_append_initrd_onto_the_qemu_command_line(tmp_path, monkeypatch):
+    # Same gap as the machine test above, for the kernel/append/initrd
+    # trio: existing tests only check the pre-flight validation around this
+    # combo (rejects append/initrd without kernel, accepts it with kernel),
+    # never that -kernel/-append/-initrd with the right values actually land
+    # on the argv passed to QEMU.
+    _make_fake_qemu_script(tmp_path, "exit 0")
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ.get("PATH", ""))
+    _RecordingQMPClient.calls = []
+    monkeypatch.setattr(vm, "QMPClient", _RecordingQMPClient)
+    kernel = tmp_path / "fake-kernel"
+    kernel.write_bytes(b"")
+    initrd = tmp_path / "fake-initrd"
+    initrd.write_bytes(b"")
+
+    try:
+        booted = vm.boot(
+            name="boot-with-kernel", arch="x86_64", memory_mb=64,
+            iso=None, kernel=str(kernel), append="console=ttyS0", initrd=str(initrd),
+            disk=None, extra_args=None,
+        )
+        assert "-kernel" in booted.cmdline
+        assert booted.cmdline[booted.cmdline.index("-kernel") + 1] == str(kernel)
+        assert "-append" in booted.cmdline
+        assert booted.cmdline[booted.cmdline.index("-append") + 1] == "console=ttyS0"
+        assert "-initrd" in booted.cmdline
+        assert booted.cmdline[booted.cmdline.index("-initrd") + 1] == str(initrd)
+    finally:
+        booted = vm._vms.pop("boot-with-kernel", None)
+        if booted is not None:
+            booted.proc.wait(timeout=3)
+            shutil.rmtree(booted.workdir, ignore_errors=True)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fake binary is a POSIX shell script")
+def test_boot_omits_kernel_append_initrd_flags_when_not_given(tmp_path, monkeypatch):
+    _make_fake_qemu_script(tmp_path, "exit 0")
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ.get("PATH", ""))
+    _RecordingQMPClient.calls = []
+    monkeypatch.setattr(vm, "QMPClient", _RecordingQMPClient)
+    iso = tmp_path / "fake.iso"
+    iso.write_bytes(b"")
+
+    try:
+        booted = vm.boot(
+            name="boot-without-kernel", arch="x86_64", memory_mb=64,
+            iso=str(iso), kernel=None, append=None, initrd=None,
+            disk=None, extra_args=None,
+        )
+        assert "-kernel" not in booted.cmdline
+        assert "-append" not in booted.cmdline
+        assert "-initrd" not in booted.cmdline
+    finally:
+        booted = vm._vms.pop("boot-without-kernel", None)
+        if booted is not None:
+            booted.proc.wait(timeout=3)
+            shutil.rmtree(booted.workdir, ignore_errors=True)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fake binary is a POSIX shell script")
 def test_boot_passes_qmp_timeouts_through_to_qmpclient(tmp_path, monkeypatch):
     _make_fake_qemu_script(tmp_path, "exit 0")
     monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ.get("PATH", ""))
