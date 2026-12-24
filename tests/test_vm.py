@@ -4234,6 +4234,45 @@ def test_boot_reaps_a_stale_exited_vm_registered_under_the_same_name(tmp_path, m
             shutil.rmtree(booted.workdir, ignore_errors=True)
 
 
+def test_boot_rejects_rebooting_an_already_running_vm_of_the_same_name(tmp_path, monkeypatch):
+    # Counterpart to the "stale exited VM" reap test just above: when the
+    # VM already registered under `name` is still running (not exited),
+    # boot() must refuse with a clear error instead of reaping/replacing
+    # it. This is the everyday *sequential* double-boot case - no
+    # concurrent caller, no race - unlike
+    # test_boot_rejects_a_concurrent_boot_of_the_same_name further below,
+    # which only exercises the "already being booted" branch right next to
+    # this one. The "already running - stop it first" branch itself had no
+    # test anywhere in this suite despite being the first check boot()
+    # makes.
+    _make_fake_qemu_script(tmp_path, "exit 0")
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ.get("PATH", ""))
+    iso = tmp_path / "fake.iso"
+    iso.write_bytes(b"")
+
+    running_workdir = tmp_path / "already-running-workdir"
+    running_workdir.mkdir()
+    running = _register_fake_vm("already-running", running_workdir)
+    running.proc = _RunningFakeProc()
+
+    try:
+        with pytest.raises(RuntimeError, match="already running - stop it first"):
+            vm.boot(
+                name="already-running", arch="x86_64", memory_mb=64,
+                iso=str(iso), kernel=None, append=None, initrd=None,
+                disk=None, extra_args=None,
+            )
+        # Rejected before anything about the running VM's registration or
+        # workdir was touched, and before _booting was ever marked for it.
+        assert vm._vms["already-running"] is running
+        assert vm._vms["already-running"].workdir == str(running_workdir)
+        assert running_workdir.exists()
+        assert "already-running" not in vm._booting
+    finally:
+        vm._vms.pop("already-running", None)
+        shutil.rmtree(running_workdir, ignore_errors=True)
+
+
 def test_qemu_wait_screen_rejects_non_positive_poll_interval():
     # Regression test: a non-positive poll_interval_s used to reach
     # time.sleep(poll_interval_s) unvalidated - 0 would busy-loop screendump
