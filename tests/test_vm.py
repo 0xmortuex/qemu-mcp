@@ -1619,6 +1619,52 @@ def test_stop_honors_graceful_timeout_s(tmp_path, monkeypatch):
     assert sleep_calls == [0.25, 0.25]
 
 
+class _GracefullyExitsProc(_FakeProc):
+    """Reports running for `polls_before_exit` polls, then exits cleanly -
+    simulates ACPI powerdown actually shutting the guest down mid-wait,
+    unlike _QuitExitsProc (never exits on its own) or a proc that's already
+    exited before stop() is even called."""
+
+    def __init__(self, polls_before_exit):
+        self._polls_before_exit = polls_before_exit
+        self._poll_count = 0
+
+    def poll(self):
+        self._poll_count += 1
+        return None if self._poll_count <= self._polls_before_exit else 0
+
+    def wait(self, timeout=None):
+        return 0
+
+    def kill(self):
+        pass
+
+
+def test_stop_reports_acpi_powerdown_when_guest_shuts_down_gracefully(tmp_path, monkeypatch):
+    # Every other stop() test's fake proc either never exits on its own
+    # (_QuitExitsProc, forcing the fallback kill path every time) or has
+    # already exited before stop() is even called - so the actual common
+    # case (system_powerdown reaches the guest, and the guest shuts itself
+    # down within graceful_timeout_s, no kill needed) had no test, and the
+    # graceful-wait poll loop's own early-exit `break` was never covered.
+    workdir = tmp_path / "qemu-mcp-graceful-exit-test"
+    workdir.mkdir()
+    fake = _register_fake_vm("graceful-exit-test", workdir)
+    fake.proc = _GracefullyExitsProc(polls_before_exit=3)
+    fake.qmp = _SucceedsQMP()
+
+    sleep_calls = []
+    monkeypatch.setattr(vm.time, "sleep", lambda s: sleep_calls.append(s))
+
+    try:
+        outcome = vm.stop("graceful-exit-test", force=False)
+    finally:
+        vm._vms.pop("graceful-exit-test", None)
+
+    assert outcome == "ACPI powerdown"
+    assert sleep_calls == [0.25, 0.25], "should stop polling as soon as the guest exits"
+
+
 class _RecordingWaitProc(_QuitExitsProc):
     def __init__(self):
         super().__init__()
