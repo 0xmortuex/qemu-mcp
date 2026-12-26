@@ -228,6 +228,41 @@ def test_read_msg_raises_qmp_error_when_connection_is_closed_by_peer():
         server.close()
 
 
+def test_read_msg_wraps_connection_reset_in_qmp_error():
+    # _read_msg()'s except (ConnectionResetError, ConnectionAbortedError)
+    # branch - per its own comment, Windows reports QEMU closing its end as
+    # an abort/reset (WinError 10053/10054) rather than the clean EOF
+    # test_read_msg_raises_qmp_error_when_connection_is_closed_by_peer above
+    # already covers. That branch had no test anywhere: every existing
+    # closed-connection test only ever triggers a real empty recv().
+    client = QMPClient.__new__(QMPClient)
+    client.sock = _RecvRaisingSocket(ConnectionResetError("Connection reset by peer"))
+    client._lock = threading.Lock()
+    client._buf = b""
+    with pytest.raises(QMPError, match="QMP connection closed by QEMU"):
+        client._read_msg()
+
+
+def test_read_msg_wraps_a_generic_os_error_in_qmp_error():
+    # _read_msg()'s final "except OSError" catch-all (anything that isn't a
+    # TimeoutError or a ConnectionResetError/ConnectionAbortedError) had no
+    # test either.
+    client = QMPClient.__new__(QMPClient)
+    client.sock = _RecvRaisingSocket(OSError("Network is unreachable"))
+    client._lock = threading.Lock()
+    client._buf = b""
+    with pytest.raises(QMPError, match="QMP connection error"):
+        client._read_msg()
+
+
+class _RecvRaisingSocket:
+    def __init__(self, exc: OSError):
+        self._exc = exc
+
+    def recv(self, n):
+        raise self._exc
+
+
 def test_read_msg_wraps_a_malformed_json_line_in_qmp_error():
     # json.JSONDecodeError is a ValueError, not an OSError - confirmed this
     # test fails against the pre-fix source with a raw JSONDecodeError
