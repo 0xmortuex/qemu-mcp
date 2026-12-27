@@ -357,6 +357,48 @@ def _erroring_qmp_server(error):
     return server, port
 
 
+def test_read_msg_raises_qmp_error_when_sock_is_already_none():
+    # _read_msg()'s own "if self.sock is None" guard (checked separately
+    # from command()'s identical guard below, since _read_msg() is also
+    # called directly from __init__ for the initial greeting) had no test -
+    # every other _read_msg() test here starts from a live socket.
+    client = QMPClient.__new__(QMPClient)
+    client.sock = None
+    client._lock = threading.Lock()
+    with pytest.raises(QMPError, match="QMP connection is closed"):
+        client._read_msg()
+
+
+def test_command_raises_qmp_error_when_sock_is_already_none():
+    # command()'s "if self.sock is None" guard - hit when a caller (e.g.
+    # qemu_qmp) issues a command after close() has already run. Without
+    # this guard the next line's self.sock.sendall(...) would raise a raw
+    # AttributeError instead of the QMPError every other closed-connection
+    # path here raises.
+    client = QMPClient.__new__(QMPClient)
+    client.sock = None
+    client._lock = threading.Lock()
+    with pytest.raises(QMPError, match="QMP connection is closed"):
+        client.command("query-status")
+
+
+def test_close_swallows_an_os_error_from_the_socket_itself():
+    # close()'s "except OSError: pass" around sock.close() - a socket can
+    # raise on close() in rare cases (e.g. already in an error state); close()
+    # must still clear self.sock so a later call sees the same clean
+    # "connection is closed" QMPError instead of the raw OSError leaking out.
+    client = QMPClient.__new__(QMPClient)
+    client.sock = _CloseRaisingSocket()
+    client._lock = threading.Lock()
+    client.close()  # must not raise
+    assert client.sock is None
+
+
+class _CloseRaisingSocket:
+    def close(self):
+        raise OSError("Bad file descriptor")
+
+
 def test_close_waits_for_an_in_progress_command_before_closing():
     # close() must share command()'s lock: vm.stop() calls qmp.close()
     # without waiting for a concurrent qemu_qmp call the way it waits for
