@@ -216,6 +216,48 @@ def test_cpu_models_rejects_non_positive_timeout_s(timeout_s):
         vm.cpu_models("x86_64", timeout_s=timeout_s)
 
 
+def test_qemu_version_delegates_to_vm_version_with_arch_and_timeout_s(monkeypatch):
+    from qemu_mcp import server
+
+    seen = {}
+
+    def fake_version(arch, timeout_s=10.0):
+        seen["arch"], seen["timeout_s"] = arch, timeout_s
+        return "fake version output"
+
+    monkeypatch.setattr(vm, "version", fake_version)
+    assert server.qemu_version(arch="riscv64", timeout_s=5.0) == "fake version output"
+    assert seen == {"arch": "riscv64", "timeout_s": 5.0}
+
+
+def test_qemu_machines_delegates_to_vm_machines_with_arch_and_timeout_s(monkeypatch):
+    from qemu_mcp import server
+
+    seen = {}
+
+    def fake_machines(arch, timeout_s=10.0):
+        seen["arch"], seen["timeout_s"] = arch, timeout_s
+        return "fake machines output"
+
+    monkeypatch.setattr(vm, "machines", fake_machines)
+    assert server.qemu_machines(arch="aarch64", timeout_s=7.0) == "fake machines output"
+    assert seen == {"arch": "aarch64", "timeout_s": 7.0}
+
+
+def test_qemu_cpu_models_delegates_to_vm_cpu_models_with_arch_and_timeout_s(monkeypatch):
+    from qemu_mcp import server
+
+    seen = {}
+
+    def fake_cpu_models(arch, timeout_s=10.0):
+        seen["arch"], seen["timeout_s"] = arch, timeout_s
+        return "fake cpu models output"
+
+    monkeypatch.setattr(vm, "cpu_models", fake_cpu_models)
+    assert server.qemu_cpu_models(arch="x86_64", timeout_s=3.0) == "fake cpu models output"
+    assert seen == {"arch": "x86_64", "timeout_s": 3.0}
+
+
 def test_disk_format_detects_qcow2_magic(tmp_path):
     path = tmp_path / "disk.img"
     path.write_bytes(b"QFI\xfbsomeqcow2headerbytes...")
