@@ -167,6 +167,17 @@ def test_close_is_safe_to_call_twice_and_before_any_send():
     console.close()
 
 
+def test_close_swallows_an_os_error_from_the_socket_itself():
+    # close()'s "except OSError: pass" around self._sock.close() - a socket
+    # can raise on close() in rare cases (e.g. already in an error state);
+    # close() must still clear self._sock so a later send() reconnects
+    # cleanly instead of the raw OSError leaking out of close() itself.
+    console = SerialConsole(0)
+    console._sock = _FakeSocket(fail=False, close_fails=True)
+    console.close()  # must not raise
+    assert console._sock is None
+
+
 def test_close_waits_for_an_in_progress_send_before_closing():
     # close() must share send()'s lock: vm.stop() calls serial_console.close()
     # without waiting for a concurrent qemu_serial_send call the way it waits
