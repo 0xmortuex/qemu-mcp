@@ -2259,6 +2259,31 @@ def test_qemu_screenshot_uses_a_unique_tempfile_and_cleans_up(tmp_path):
         vm._vms.pop("screenshot-test", None)
 
 
+def test_qemu_screenshot_tolerates_cleanup_failure_on_the_tempfile(tmp_path, monkeypatch):
+    # The finally block's `except OSError: pass` around os.remove(ppm) - for
+    # when the tempfile is already gone (qemu_stop's bounded wait raced it
+    # away) or otherwise unremovable - had no test anywhere; every existing
+    # screenshot test only ever exercises the case where os.remove succeeds.
+    from qemu_mcp import server
+
+    workdir = tmp_path / "qemu-mcp-screenshot-cleanup-test"
+    workdir.mkdir()
+    fake = _register_fake_vm("screenshot-cleanup-test", workdir)
+    fake.proc = _RunningFakeProc()
+    fake.qmp = _ScreendumpQMP(_ONE_PIXEL_PPM)
+
+    def _raise(path):
+        raise OSError("tempfile already gone")
+
+    monkeypatch.setattr(server.os, "remove", _raise)
+
+    try:
+        image = server.qemu_screenshot(name="screenshot-cleanup-test")
+        assert image.data[:8] == b"\x89PNG\r\n\x1a\n"
+    finally:
+        vm._vms.pop("screenshot-cleanup-test", None)
+
+
 class _CrashDuringScreendumpProc(_FakeProc):
     """Reports running until screendump is issued, then looks exited -
     simulates QEMU dying between the screendump command and its file write."""
@@ -2375,6 +2400,31 @@ def test_qemu_wait_screen_uses_a_unique_tempfile_and_cleans_up(tmp_path):
         assert list(workdir.glob("*.ppm")) == []
     finally:
         vm._vms.pop("wait-screen-test", None)
+
+
+def test_qemu_wait_screen_tolerates_cleanup_failure_on_the_tempfile(tmp_path, monkeypatch):
+    # Same untested `except OSError: pass` guard as qemu_screenshot's matching
+    # finally block (see test_qemu_screenshot_tolerates_cleanup_failure_on_the_tempfile).
+    from qemu_mcp import server
+
+    workdir = tmp_path / "qemu-mcp-wait-screen-cleanup-test"
+    workdir.mkdir()
+    fake = _register_fake_vm("wait-screen-cleanup-test", workdir)
+    fake.proc = _RunningFakeProc()
+    fake.qmp = _ScreendumpQMP(_ONE_PIXEL_PPM)
+
+    def _raise(path):
+        raise OSError("tempfile already gone")
+
+    monkeypatch.setattr(server.os, "remove", _raise)
+
+    try:
+        result = server.qemu_wait_screen(
+            name="wait-screen-cleanup-test", timeout_s=5, poll_interval_s=0.01, stable_polls=2
+        )
+        assert result.startswith("SETTLED")
+    finally:
+        vm._vms.pop("wait-screen-cleanup-test", None)
 
 
 def test_qemu_wait_screen_reports_exited_not_settled_if_vm_exits_mid_screendump(
@@ -3178,6 +3228,29 @@ def test_screenshot_resource_marks_the_vm_in_use_while_it_runs(tmp_path):
         )
     finally:
         vm._vms.pop("screenshot-resource-inuse", None)
+
+
+def test_screenshot_resource_tolerates_cleanup_failure_on_the_tempfile(tmp_path, monkeypatch):
+    # Same untested `except OSError: pass` guard as qemu_screenshot's/
+    # qemu_wait_screen's matching finally blocks.
+    from qemu_mcp import server
+
+    workdir = tmp_path / "qemu-mcp-screenshot-resource-cleanup"
+    workdir.mkdir()
+    fake = _register_fake_vm("screenshot-resource-cleanup", workdir)
+    fake.proc = _RunningFakeProc()
+    fake.qmp = _ScreendumpQMP(_ONE_PIXEL_PPM)
+
+    def _raise(path):
+        raise OSError("tempfile already gone")
+
+    monkeypatch.setattr(server.os, "remove", _raise)
+
+    try:
+        out = server.screenshot_resource(name="screenshot-resource-cleanup")
+        assert out[:8] == b"\x89PNG\r\n\x1a\n"
+    finally:
+        vm._vms.pop("screenshot-resource-cleanup", None)
 
 
 def test_screenshot_resource_raises_resource_error_if_screendump_never_writes(
