@@ -545,6 +545,38 @@ def test_disk_resize_allows_a_disk_no_boot_call_has_in_flight(tmp_path, monkeypa
         vm.disk_resize(str(disk), "20G")
 
 
+def test_qemu_disk_create_delegates_to_vm_disk_create_with_path_size_format(monkeypatch):
+    from qemu_mcp import server
+
+    seen = {}
+
+    def fake_disk_create(path, size, format="qcow2"):
+        seen["path"], seen["size"], seen["format"] = path, size, format
+        return "fake disk_create output"
+
+    monkeypatch.setattr(vm, "disk_create", fake_disk_create)
+    assert server.qemu_disk_create(path="/tmp/x.img", size="5G", format="raw") == (
+        "fake disk_create output"
+    )
+    assert seen == {"path": "/tmp/x.img", "size": "5G", "format": "raw"}
+
+
+def test_qemu_disk_resize_delegates_to_vm_disk_resize_with_path_size_shrink(monkeypatch):
+    from qemu_mcp import server
+
+    seen = {}
+
+    def fake_disk_resize(path, size, shrink=False):
+        seen["path"], seen["size"], seen["shrink"] = path, size, shrink
+        return "fake disk_resize output"
+
+    monkeypatch.setattr(vm, "disk_resize", fake_disk_resize)
+    assert server.qemu_disk_resize(path="/tmp/x.img", size="-1G", shrink=True) == (
+        "fake disk_resize output"
+    )
+    assert seen == {"path": "/tmp/x.img", "size": "-1G", "shrink": True}
+
+
 class _SnapshottingQMPClient:
     """Stands in for QMPClient: on construction, records a snapshot of
     vm._booting_disk_paths instead of actually connecting, so a test can see
