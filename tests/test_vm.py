@@ -4648,6 +4648,39 @@ def test_qemu_wait_serial_finds_text_appended_after_polling_started(tmp_path):
         vm._vms.pop("wait-serial-incremental", None)
 
 
+def test_qemu_wait_serial_reports_exited_when_vm_exits_before_the_text_appears(tmp_path):
+    # Regression test: qemu_wait_screen's analogous "VM EXITED" branch has
+    # had its own test since 2026-12-24
+    # (test_qemu_wait_screen_reports_exited_not_settled_if_vm_exits_mid_screendump),
+    # but qemu_wait_serial's `if not vm.running: return "VM EXITED\n" + ...`
+    # branch (vm.py line ~688) had never been exercised - every existing
+    # wait_serial test's fake proc either stays running for the whole call
+    # (_RunningFakeProc) or has already exited before the call even starts
+    # (_FakeProc's default), so the guest-dies-mid-wait case had no coverage.
+    from qemu_mcp import server
+
+    workdir = tmp_path / "qemu-mcp-wait-serial-exit-test"
+    workdir.mkdir()
+    (workdir / "serial.log").write_text("boot ok\n")
+    fake = _register_fake_vm("wait-serial-exit-test", workdir)
+    # 1, not 0: get_vm() itself checks vm.running (and raises if not) before
+    # the wait loop even starts, so the VM must still be running at call
+    # entry and only exit once the loop's own check runs.
+    fake.proc = _GracefullyExitsProc(polls_before_exit=1)
+
+    try:
+        result = server.qemu_wait_serial(
+            name="wait-serial-exit-test", text="login:", timeout_s=5, poll_interval_s=0.01,
+        )
+        assert result.startswith("VM EXITED"), (
+            "the needle never appears and the VM exits on the loop's first check - "
+            "must report VM EXITED, not TIMEOUT"
+        )
+        assert "boot ok" in result
+    finally:
+        vm._vms.pop("wait-serial-exit-test", None)
+
+
 def test_qemu_wait_serial_serializes_concurrent_calls_for_the_same_vm(tmp_path):
     # Regression test: vm.serial_mark (the per-VM "only see output after the
     # last match" cursor) was read then written with no lock - two
